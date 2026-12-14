@@ -1,0 +1,81 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import type {
+  AfcEntry,
+  AfcScope,
+  AppSettings,
+  SharedApp,
+  TransferRecord,
+  UiError,
+  UnifiedDevice,
+  WifiServerStatus,
+} from "../types/ipc";
+
+export function asUiError(err: unknown): UiError {
+  if (typeof err === "object" && err !== null && "message" in err && "code" in err) {
+    return err as UiError;
+  }
+  return {
+    code: "UNKNOWN_ERROR",
+    message: err instanceof Error ? err.message : String(err),
+    recoverable: true,
+  };
+}
+
+export const api = {
+  listDevices: () => invoke<UnifiedDevice[]>("list_devices"),
+  pairUsbDevice: (deviceId: string) =>
+    invoke<UnifiedDevice>("pair_usb_device", { deviceId }),
+  listUsbApps: (deviceId: string) =>
+    invoke<SharedApp[]>("list_usb_apps", { deviceId }),
+  browseAfc: (deviceId: string, scope: AfcScope, path: string) =>
+    invoke<AfcEntry[]>("browse_afc", { deviceId, scope, path }),
+  enqueueUsbDownloads: (
+    deviceId: string,
+    deviceName: string,
+    scope: AfcScope,
+    remotePaths: string[],
+    destDir?: string
+  ) =>
+    invoke<TransferRecord[]>("enqueue_usb_downloads", {
+      deviceId,
+      deviceName,
+      scope,
+      remotePaths,
+      destDir,
+    }),
+
+  startWifiServer: (port?: number) =>
+    invoke<WifiServerStatus>("start_wifi_server", { port }),
+  stopWifiServer: () => invoke<WifiServerStatus>("stop_wifi_server"),
+  getWifiStatus: () => invoke<WifiServerStatus>("get_wifi_status"),
+  respondWifiTransfer: (transferId: string, accept: boolean) =>
+    invoke<TransferRecord>("respond_wifi_transfer", { transferId, accept }),
+
+  listTransfers: () => invoke<TransferRecord[]>("list_transfers"),
+  pauseTransfer: (transferId: string) =>
+    invoke<TransferRecord>("pause_transfer", { transferId }),
+  resumeTransfer: (transferId: string) =>
+    invoke<TransferRecord>("resume_transfer", { transferId }),
+  cancelTransfer: (transferId: string) =>
+    invoke<TransferRecord>("cancel_transfer", { transferId }),
+  clearTransferHistory: () => invoke<void>("clear_transfer_history"),
+
+  getSettings: () => invoke<AppSettings>("get_settings"),
+  updateSettings: (settings: AppSettings) =>
+    invoke<AppSettings>("update_settings", { settings }),
+
+  onTransferUpdated: (cb: (record: TransferRecord) => void): Promise<UnlistenFn> =>
+    listen<TransferRecord>("transfer-updated", (event) => cb(event.payload)),
+
+  pickFolder: async (defaultPath?: string): Promise<string | null> => {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      defaultPath,
+      title: "Select Destination Folder",
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+};

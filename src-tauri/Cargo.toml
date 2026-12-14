@@ -1,0 +1,43 @@
+[package]
+name = "phonebridge"
+version = "0.1.0"
+description = "Stream files from an iPhone to Windows over USB (AFC) or local Wi-Fi without iTunes."
+authors = ["PhoneBridge Contributors"]
+license = "MIT OR Apache-2.0"
+edition = "2021"
+rust-version = "1.88"
+
+[lib]
+name = "phonebridge_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+axum = "0.8.9"
+futures-util = "0.3.34"
+idevice = { version = "0.1.68", default-features = false, features = ["ring", "usbmuxd", "pair", "afc", "house_arrest", "installation_proxy"] }
+local-ip-address = "0.6.15"
+mdns-sd = "0.23.0"
+plist = "1.10.5"
+qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
+rand = "0.10.5"
+rusbmux = { version = "0.4.0", default-features = false, features = ["nusb"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+subtle = "2.6.1"
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-dialog = "2.9.0"
+thiserror = "2.0.21"
+tokio = { version = "1.54.2", features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+tower-http = { version = "0.7.1", features = ["limit"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }

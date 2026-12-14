@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>PhoneBridge Upload</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 18px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+    }
+    .wrap { max-width: 520px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    p.sub { margin: 0 0 18px; color: #8b949e; font-size: 0.92rem; }
+    .card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    label { display: block; font-size: 0.85rem; color: #8b949e; margin-bottom: 6px; }
+    input[type="text"], input[type="password"] {
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 8px;
+      border: 1px solid #30363d;
+      background: #0d1117;
+      color: #e6edf3;
+      font-size: 1rem;
+      margin-bottom: 12px;
+    }
+    input[type="file"] {
+      width: 100%;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px dashed #388bfd;
+      background: rgba(56, 139, 253, 0.08);
+      color: #e6edf3;
+      margin-bottom: 12px;
+    }
+    button {
+      width: 100%;
+      padding: 13px;
+      border: 0;
+      border-radius: 10px;
+      background: #2f81f7;
+      color: #fff;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+    button:disabled { opacity: 0.5; }
+    .item {
+      border-top: 1px solid #21262d;
+      padding-top: 10px;
+      margin-top: 10px;
+      font-size: 0.9rem;
+    }
+    .row { display: flex; justify-content: space-between; gap: 8px; }
+    .status { color: #8b949e; font-size: 0.82rem; margin-top: 4px; }
+    .ok { color: #3fb950; }
+    .err { color: #f85149; }
+    progress { width: 100%; height: 8px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>PhoneBridge</h1>
+    <p class="sub">Send files directly to your Windows PC over local Wi-Fi.</p>
+
+    <div class="card">
+      <label for="deviceName">Device name shown on PC</label>
+      <input id="deviceName" type="text" value="iPhone (Safari)" maxlength="64" />
+
+      <label for="token">Session token</label>
+      <input id="token" type="password" placeholder="Paste session token or scan QR" autocomplete="off" />
+
+      <label for="files">Choose photos, videos, or files</label>
+      <input id="files" type="file" multiple />
+
+      <button id="sendBtn" type="button">Request Transfer</button>
+    </div>
+
+    <div id="queue" class="card" hidden>
+      <strong>Transfers</strong>
+      <div id="list"></div>
+    </div>
+  </div>
+
+  <script>
+    const tokenInput = document.getElementById("token");
+    const deviceInput = document.getElementById("deviceName");
+    const filesInput = document.getElementById("files");
+    const sendBtn = document.getElementById("sendBtn");
+    const queueCard = document.getElementById("queue");
+    const listEl = document.getElementById("list");
+
+    const params = new URLSearchParams(window.location.search);
+    const urlToken = params.get("token");
+    if (urlToken) {
+      tokenInput.value = urlToken;
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    function fmtBytes(n) {
+      if (n < 1024) return n + " B";
+      if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+      if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+      return (n / 1073741824).toFixed(2) + " GB";
+    }
+
+    function addRow(file) {
+      queueCard.hidden = false;
+      const div = document.createElement("div");
+      div.className = "item";
+      const row = document.createElement("div");
+      row.className = "row";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = file.name;
+      const sizeSpan = document.createElement("span");
+      sizeSpan.textContent = fmtBytes(file.size);
+      row.append(nameSpan, sizeSpan);
+
+      const status = document.createElement("div");
+      status.className = "status";
+      status.textContent = "Requesting PC approval...";
+
+      const bar = document.createElement("progress");
+      bar.max = 100;
+      bar.value = 0;
+
+      div.append(row, status, bar);
+      listEl.prepend(div);
+      return { status, bar };
+    }
+
+    async function waitForApproval(transferId, token, statusEl) {
+      while (true) {
+        const res = await fetch(`/api/v1/transfers/${encodeURIComponent(transferId)}/status`, {
+          headers: { "X-PhoneBridge-Token": token }
+        });
+        if (!res.ok) {
+          throw new Error(`Status check failed (${res.status})`);
+        }
+        const data = await res.json();
+        if (data.status === "queued" || data.status === "active") {
+          return;
+        }
+        if (data.status === "cancelled" || data.status === "failed") {
+          throw new Error(data.error?.message || "Transfer was rejected on PC.");
+        }
+        statusEl.textContent = "Waiting for Accept on PC...";
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+
+    function uploadFile(transferId, file, token, statusEl, barEl) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("PUT", `/api/v1/transfers/${encodeURIComponent(transferId)}/data`);
+        xhr.setRequestHeader("X-PhoneBridge-Token", token);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.upload.onprogress = (evt) => {
+          if (evt.lengthComputable && evt.total > 0) {
+            const pct = Math.round((evt.loaded / evt.total) * 100);
+            barEl.value = pct;
+            statusEl.textContent = `Uploading ${pct}% (${fmtBytes(evt.loaded)} / ${fmtBytes(evt.total)})`;
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            barEl.value = 100;
+            statusEl.className = "status ok";
+            statusEl.textContent = "Saved to PC";
+            resolve();
+          } else {
+            let msg = `Upload failed (${xhr.status})`;
+            try {
+              const parsed = JSON.parse(xhr.responseText);
+              if (parsed?.message) msg = parsed.message;
+            } catch (_) {}
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Network error during upload."));
+        xhr.send(file);
+      });
+    }
+
+    async function sendOne(file, token, deviceName) {
+      const { status, bar } = addRow(file);
+      try {
+        const reqRes = await fetch("/api/v1/transfers/request", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-PhoneBridge-Token": token
+          },
+          body: JSON.stringify({
+            fileName: file.name,
+            sizeBytes: file.size,
+            deviceName
+          })
+        });
+        if (!reqRes.ok) {
+          let msg = `Request failed (${reqRes.status})`;
+          try {
+            const parsed = JSON.parse(reqRes.responseText || await reqRes.text());
+            if (parsed?.message) msg = parsed.message;
+          } catch (_) {}
+          throw new Error(msg);
+        }
+        const { transferId } = await reqRes.json();
+        await waitForApproval(transferId, token, status);
+        status.textContent = "Approved — streaming to PC...";
+        await uploadFile(transferId, file, token, status, bar);
+      } catch (err) {
+        status.className = "status err";
+        status.textContent = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    sendBtn.addEventListener("click", async () => {
+      const token = tokenInput.value.trim();
+      const deviceName = deviceInput.value.trim() || "iPhone (Safari)";
+      const files = Array.from(filesInput.files || []);
+      if (!token) {
+        alert("Enter the session token shown in PhoneBridge on your PC.");
+        return;
+      }
+      if (!files.length) {
+        alert("Choose at least one file to transfer.");
+        return;
+      }
+      sendBtn.disabled = true;
+      try {
+        for (const file of files) {
+          await sendOne(file, token, deviceName);
+        }
+      } finally {
+        sendBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build outputs
+dist/
+dist-ssr/
+src-tauri/target/
+
+# environment & logs
+.env
+.env.local
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+!.vscode/extensions.json
