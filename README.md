@@ -4,14 +4,14 @@ BanDrop is a Windows 10/11 desktop application (Tauri 2 + Rust + React/TypeScrip
 
 ## Download & Install (All-in-One Windows Setup)
 
-Download the latest **`BanDrop_1.0.0_x64-setup.exe`** from the **[GitHub Releases](https://github.com/Banisher2005/BanDrop/releases)** page and run it.
+Download the latest **`BanDrop_1.0.1_x64-setup.exe`** from the **[GitHub Releases](https://github.com/Banisher2005/BanDrop/releases)** page and run it.
 
 The single Setup `.exe` handles everything automatically so you don't need to search for separate downloads:
 
 - **BanDrop Desktop App** (statically linked CRT—no separate Visual C++ Redistributable required) + Desktop & Start Menu shortcuts + clean Windows Uninstaller.
 - **Microsoft Edge WebView2 Runtime** (official bootstrapper embedded right inside Setup; skips instantly if already installed on Windows 11 / updated Windows 10).
+- **Automatic Windows Firewall Setup:** Automatically configures inbound Windows Defender Firewall rules (Private, Public, and Domain Wi-Fi profiles) during installation so your iPhone can reach Wi-Fi Drop immediately—plus an in-app **Allow in Firewall** button if needed later.
 - **Apple USB Driver Check:** Automatically detects if Apple's USB service (`Apple Mobile Device Service`) is present on your PC; if missing, offers one-click automatic installation of Apple's official free **Apple Devices** app via Windows Package Manager / Microsoft Store so USB transfers work without manual searching.
-- **Local Wi-Fi Drop Ready:** Works out of the box with zero drivers required.
 
 ---
 

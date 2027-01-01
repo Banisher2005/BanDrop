@@ -53,6 +53,7 @@ export interface WifiServerStatus {
   qrSvg?: string | null;
   sessionToken?: string | null;
   lanIp?: string | null;
+  wifiSsid?: string | null;
   port: number;
   mdnsService?: string | null;
   firewallHint: string;

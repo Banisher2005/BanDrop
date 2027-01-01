@@ -1,13 +1,13 @@
 !macro NSIS_HOOK_POSTINSTALL
-  ; Best-effort Windows Firewall allow rules for local Wi-Fi Drop + mDNS.
-  ; Succeeds silently when elevated; harmlessly skipped on standard user installs.
+  ; Configure Windows Defender Firewall rules for local Wi-Fi Drop + mDNS across Private, Public, and Domain profiles.
+  DetailPrint "Configuring Windows Firewall for local Wi-Fi Drop..."
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="BanDrop Local Wi-Fi"'
   Pop $0
   nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="BanDrop Local Wi-Fi (mDNS)"'
   Pop $0
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="BanDrop Local Wi-Fi" dir=in action=allow program="$INSTDIR\BanDrop.exe" enable=yes profile=private,public protocol=TCP'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="BanDrop Local Wi-Fi" dir=in action=allow program="$INSTDIR\BanDrop.exe" enable=yes profile=private,public,domain protocol=TCP'
   Pop $0
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="BanDrop Local Wi-Fi (mDNS)" dir=in action=allow program="$INSTDIR\BanDrop.exe" enable=yes profile=private,public protocol=UDP'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="BanDrop Local Wi-Fi (mDNS)" dir=in action=allow program="$INSTDIR\BanDrop.exe" enable=yes profile=private,public,domain protocol=UDP'
   Pop $0
 
   ; Do not show interactive dialogs during silent/unattended setup.

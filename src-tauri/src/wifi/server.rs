@@ -88,6 +88,7 @@ pub struct WifiServerStatus {
     pub qr_svg: Option<String>,
     pub session_token: Option<String>,
     pub lan_ip: Option<String>,
+    pub wifi_ssid: Option<String>,
     pub port: u16,
     pub mdns_service: Option<String>,
     pub firewall_hint: String,
@@ -203,15 +204,17 @@ impl WifiServerController {
             None
         };
 
+        let wifi_ssid = detect_active_wifi_ssid();
         let status = WifiServerStatus {
             running: true,
             url: Some(url),
             qr_svg,
             session_token: Some(token.expose().to_string()),
             lan_ip: Some(lan_ip.to_string()),
+            wifi_ssid,
             port: actual_port,
             mdns_service: mdns.as_ref().map(|_| MDNS_SERVICE_TYPE.to_string()),
-            firewall_hint: "Ensure Windows Firewall allows BanDrop on your Private Wi-Fi network."
+            firewall_hint: "Ensure both devices are on the same Wi-Fi and Windows Firewall allows BanDrop on Private and Public networks."
                 .to_string(),
         };
 
@@ -299,6 +302,7 @@ impl WifiServerController {
             qr_svg: None,
             session_token: None,
             lan_ip: None,
+            wifi_ssid: detect_active_wifi_ssid(),
             port: 0,
             mdns_service: None,
             firewall_hint: "Start the Wi-Fi receiver to generate a local URL and QR code."
@@ -317,27 +321,150 @@ async fn bind_local_listener(addr: SocketAddr) -> Result<TcpListener, AppError> 
     })
 }
 
-/// Detects the primary private IPv4 LAN address for local-only binding.
+/// Detects the primary private IPv4 LAN address for local-only binding,
+/// preferring real physical Wi-Fi / Ethernet adapters over virtual/VPN/link-local interfaces.
 pub fn detect_local_lan_ip() -> Result<IpAddr, AppError> {
-    if let Ok(IpAddr::V4(v4)) = local_ip_address::local_ip() {
-        if v4.is_private() || v4.is_link_local() {
-            return Ok(IpAddr::V4(v4));
+    let default_ip = local_ip_address::local_ip().ok();
+    let ifaces = local_ip_address::list_afinet_netifas().unwrap_or_default();
+    select_best_lan_ip(default_ip, &ifaces).ok_or_else(|| {
+        AppError::Io("No private local Wi-Fi or LAN IPv4 address detected".to_string())
+    })
+}
+
+fn is_virtual_interface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "docker",
+        "vmware",
+        "vmnet",
+        "virtualbox",
+        "vbox",
+        "tailscale",
+        "zerotier",
+        "loopback",
+        "bluetooth",
+        "nordlynx",
+        "wireguard",
+        "wintun",
+        "tap-",
+        "tun",
+        "local area connection*",
+        "teredo",
+        "isatap",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn is_preferred_physical_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("wi-fi")
+        || lower.contains("wifi")
+        || lower.contains("wlan")
+        || lower.contains("wireless")
+        || lower.contains("ethernet")
+}
+
+/// Pure interface-ranking helper selecting the most reachable private LAN IPv4 address.
+fn select_best_lan_ip(default_ip: Option<IpAddr>, ifaces: &[(String, IpAddr)]) -> Option<IpAddr> {
+    let mut best: Option<(i32, IpAddr)> = None;
+
+    for (name, ip) in ifaces {
+        let IpAddr::V4(v4) = *ip else {
+            continue;
+        };
+        if v4.is_loopback() || v4.is_unspecified() {
+            continue;
+        }
+
+        let is_virt = is_virtual_interface_name(name);
+        let is_phys = !is_virt && is_preferred_physical_name(name);
+        let is_default = default_ip == Some(IpAddr::V4(v4));
+
+        let score = if v4.is_private() {
+            let mut s = if is_phys {
+                80
+            } else if !is_virt {
+                60
+            } else {
+                15
+            };
+            if is_default && !is_virt {
+                s += 30;
+            } else if is_default {
+                s += 5;
+            }
+            // Typical home/office Wi-Fi routers use 192.168.x.x or 10.x.x.x;
+            // 172.16-31.x.x is frequently used by WSL/Docker bridges.
+            if v4.octets()[0] == 192 && v4.octets()[1] == 168 {
+                s += 6;
+            } else if v4.octets()[0] == 10 {
+                s += 4;
+            }
+            s
+        } else if v4.is_link_local() && !is_virt {
+            5
+        } else {
+            continue;
+        };
+
+        if best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score, IpAddr::V4(v4)));
         }
     }
 
-    if let Ok(ifaces) = local_ip_address::list_afinet_netifas() {
-        for (_name, ip) in ifaces {
-            if let IpAddr::V4(v4) = ip {
-                if v4.is_private() {
-                    return Ok(IpAddr::V4(v4));
+    if let Some((_, ip)) = best {
+        return Some(ip);
+    }
+
+    if let Some(IpAddr::V4(v4)) = default_ip {
+        if v4.is_private() || v4.is_link_local() {
+            return Some(IpAddr::V4(v4));
+        }
+    }
+
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn detect_active_wifi_ssid() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = std::process::Command::new("netsh")
+        .args(["wlan", "show", "interfaces"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    parse_windows_wlan_ssid(&text)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn detect_active_wifi_ssid() -> Option<String> {
+    None
+}
+
+fn parse_windows_wlan_ssid(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("SSID") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix(':') {
+                let ssid = val.trim();
+                if !ssid.is_empty() {
+                    return Some(ssid.to_string());
                 }
             }
         }
     }
-
-    Err(AppError::Io(
-        "No private local Wi-Fi or LAN IPv4 address detected".to_string(),
-    ))
+    None
 }
 
 #[must_use]
@@ -942,5 +1069,34 @@ mod tests {
             .unwrap();
         let health_res = app.oneshot(health_req).await.unwrap();
         assert_eq!(health_res.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn prefers_physical_wifi_over_virtual_and_link_local_adapters() {
+        let wsl_ip: IpAddr = "172.24.16.1".parse().unwrap();
+        let link_local: IpAddr = "169.254.24.94".parse().unwrap();
+        let wifi_ip: IpAddr = "192.168.29.57".parse().unwrap();
+
+        let ifaces = vec![
+            ("vEthernet (WSL)".to_string(), wsl_ip),
+            ("Local Area Connection* 9".to_string(), link_local),
+            ("Wi-Fi".to_string(), wifi_ip),
+        ];
+
+        assert_eq!(select_best_lan_ip(Some(wsl_ip), &ifaces), Some(wifi_ip));
+        assert_eq!(select_best_lan_ip(Some(link_local), &ifaces), Some(wifi_ip));
+    }
+
+    #[test]
+    fn parses_windows_wlan_ssid_ignoring_bssid() {
+        let sample = "\
+    Name                   : Wi-Fi\n\
+    State                  : connected\n\
+    SSID                   : Sanjeev_WiFi_5ghz\n\
+    BSSID                  : f0:ed:b8:5e:34:d0\n";
+        assert_eq!(
+            parse_windows_wlan_ssid(sample).as_deref(),
+            Some("Sanjeev_WiFi_5ghz")
+        );
     }
 }

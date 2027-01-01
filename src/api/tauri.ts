@@ -64,6 +64,8 @@ export const api = {
     }),
   revealInExplorer: (path: string) =>
     invoke<void>("reveal_in_explorer", { path }),
+  configureWifiFirewall: () =>
+    invoke<void>("configure_wifi_firewall"),
 
   startWifiServer: (port?: number) =>
     invoke<WifiServerStatus>("start_wifi_server", { port }),

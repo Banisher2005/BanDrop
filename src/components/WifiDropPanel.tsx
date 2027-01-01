@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { api } from "../api/tauri";
 import type { UnifiedDevice, WifiServerStatus } from "../types/ipc";
-import { CheckIcon, ChevronDownIcon, CopyIcon, WifiIcon } from "./Icons";
+import { CheckIcon, ChevronDownIcon, CopyIcon, ShieldCheckIcon, WifiIcon } from "./Icons";
 
 interface WifiDropPanelProps {
   wifiStatus: WifiServerStatus;
@@ -18,6 +19,19 @@ export function WifiDropPanel({
   onCopied,
 }: WifiDropPanelProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [fixingFirewall, setFixingFirewall] = useState(false);
+
+  const handleAllowFirewall = async () => {
+    setFixingFirewall(true);
+    try {
+      await api.configureWifiFirewall();
+      onCopied?.("Windows Firewall updated for BanDrop — try scanning again");
+    } catch {
+      onCopied?.("Firewall update cancelled or denied");
+    } finally {
+      setFixingFirewall(false);
+    }
+  };
 
   const handleCopy = async (key: string, value?: string | null) => {
     if (!value) return;
@@ -85,8 +99,17 @@ export function WifiDropPanel({
 
             <div className="wifi-link-col">
               <p className="wifi-instruction">
-                Point your iPhone Camera at this code, or open the link below in Safari on the
-                same Wi-Fi network.
+                {wifiStatus.wifiSsid ? (
+                  <>
+                    Connect your iPhone to <strong>{wifiStatus.wifiSsid}</strong>, then scan this
+                    QR code with iPhone Camera.
+                  </>
+                ) : (
+                  <>
+                    Point your iPhone Camera at this code, or open the link below in Safari on the
+                    same Wi-Fi network.
+                  </>
+                )}
               </p>
 
               <div className="copy-field">
@@ -123,6 +146,21 @@ export function WifiDropPanel({
                   </span>
                 </div>
               )}
+
+              <div className="inline-actions">
+                <button
+                  type="button"
+                  className="btn tiny"
+                  onClick={() => void handleAllowFirewall()}
+                  disabled={fixingFirewall}
+                  title="Adds Windows Firewall allow rules for BanDrop on Private, Public, and Domain Wi-Fi"
+                >
+                  <ShieldCheckIcon size={14} />
+                  <span>
+                    {fixingFirewall ? "Updating firewall…" : "Can't connect? Allow in Firewall"}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
 

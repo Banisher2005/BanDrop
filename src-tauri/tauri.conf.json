@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "BanDrop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "com.bandrop.phonebridge",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -43,7 +43,7 @@
         "silent": true
       },
       "nsis": {
-        "installMode": "currentUser",
+        "installMode": "perMachine",
         "compression": "lzma",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",

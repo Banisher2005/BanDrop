@@ -111,6 +111,7 @@ pub fn run() {
             commands::get_settings,
             commands::update_settings,
             commands::reveal_in_explorer,
+            commands::configure_wifi_firewall,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BanDrop Tauri application");

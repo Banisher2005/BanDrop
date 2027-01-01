@@ -319,6 +319,51 @@ pub async fn reveal_in_explorer(state: State<'_, AppState>, path: String) -> Res
     launch_explorer(&clean_path, is_file).map_err(UiError::from)
 }
 
+#[tauri::command]
+pub async fn configure_wifi_firewall() -> Result<(), UiError> {
+    apply_windows_firewall_rules().map_err(UiError::from)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_firewall_rules() -> Result<(), AppError> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let exe = std::env::current_exe().map_err(|e| AppError::from_io_error(&e))?;
+    let exe_str = strip_windows_verbatim_prefix(&exe);
+    if exe_str.contains('"') || exe_str.contains('&') || exe_str.contains('|') {
+        return Err(AppError::UnsupportedPath);
+    }
+
+    let ps_exe = exe_str.replace('\'', "''");
+    let script = format!(
+        "$p = '{ps_exe}'; \
+         $cmd = 'netsh advfirewall firewall delete rule name=\"BanDrop Local Wi-Fi\" & ' + \
+                'netsh advfirewall firewall delete rule name=\"BanDrop Local Wi-Fi (mDNS)\" & ' + \
+                'netsh advfirewall firewall add rule name=\"BanDrop Local Wi-Fi\" dir=in action=allow program=\"' + $p + '\" enable=yes profile=private,public,domain protocol=TCP & ' + \
+                'netsh advfirewall firewall add rule name=\"BanDrop Local Wi-Fi (mDNS)\" dir=in action=allow program=\"' + $p + '\" enable=yes profile=private,public,domain protocol=UDP'; \
+         $proc = Start-Process -FilePath \"$env:SystemRoot\\System32\\cmd.exe\" -ArgumentList \"/C $cmd\" -Verb RunAs -WindowStyle Hidden -Wait -PassThru; \
+         exit $proc.ExitCode"
+    );
+
+    let status = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| AppError::from_io_error(&e))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(AppError::WifiFirewallBlocked)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_windows_firewall_rules() -> Result<(), AppError> {
+    Ok(())
+}
+
 /// Validates that `raw_path` exists on disk AND strictly matches either the configured
 /// `download_dir` or a known incoming (`Receive`) transfer `dest_path`.
 fn validate_reveal_path(
