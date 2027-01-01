@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api, asUiError } from "../api/tauri";
 import type { UnifiedDevice, WifiNetworkKind, WifiServerStatus } from "../types/ipc";
 import {
+  ArrowRightIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
@@ -74,7 +75,7 @@ export function WifiDropPanel({
     try {
       const next = await api.startPcHotspot();
       onWifiStatusChange?.(next);
-      onCopied?.("Direct PC Hotspot started — join it on your iPhone, then scan the BanDrop QR");
+      onCopied?.("Direct PC Hotspot started — join it on your iPhone, then scan Step 2");
     } catch (err) {
       setHotspotError(asUiError(err).message);
     } finally {
@@ -144,45 +145,67 @@ export function WifiDropPanel({
     ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(hotspot.wifiQrSvg)}`
     : null;
 
-  const isPcHotspotMode = hotspot.active && wifiStatus.networkKind === "pcHotspot";
+  const isPcHotspotFlow = Boolean(wifiStatus.running && wifiStatus.url && hotspot.active);
+  const displayAddress =
+    wifiStatus.lanIp && wifiStatus.port
+      ? `${wifiStatus.lanIp}:${wifiStatus.port}`
+      : (wifiStatus.url ?? "");
 
   return (
-    <section className="panel wifi-panel">
+    <section className={`panel wifi-panel ${isPcHotspotFlow ? "wifi-panel--hotspot" : ""}`}>
       <div className="panel-header">
         <div className="panel-title-group">
-          <span className="panel-icon">
+          <span className={`panel-icon ${wifiStatus.running ? "panel-icon--active" : ""}`}>
             <WifiIcon size={18} />
           </span>
-          <div>
+          <div className="panel-title-block">
             <div className="panel-title-row">
               <h2>Wi-Fi Drop</h2>
               <span className={`status-pill ${wifiStatus.running ? "success" : "neutral"}`}>
-                {wifiStatus.running ? "Listening" : "Stopped"}
+                <span
+                  className={`pill-dot ${wifiStatus.running ? "online" : "offline"}`}
+                  aria-hidden="true"
+                />
+                <span>{wifiStatus.running ? "Listening" : "Stopped"}</span>
               </span>
               {wifiStatus.running && modeBadge && (
                 <span className="status-pill accent">{modeBadge}</span>
               )}
             </div>
             <p className="panel-subtitle">
-              Send files from iPhone Safari with no cable or app install.
+              {isPcHotspotFlow
+                ? "Direct local link active — your router is bypassed completely."
+                : "Send photos, videos, or documents from iPhone Safari — no app install."}
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          className={`btn small ${wifiStatus.running ? "" : "primary"}`}
-          onClick={onToggleWifi}
-          disabled={toggling}
-        >
-          {toggling
-            ? wifiStatus.running
-              ? "Stopping…"
-              : "Starting…"
-            : wifiStatus.running
-              ? "Stop"
-              : "Start"}
-        </button>
+        <div className="panel-header-actions">
+          {hotspot.active && (
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => void handleStopHotspot()}
+              disabled={togglingHotspot}
+            >
+              {togglingHotspot ? "Turning off…" : "Turn off Hotspot"}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`btn small ${wifiStatus.running ? "" : "primary"}`}
+            onClick={onToggleWifi}
+            disabled={toggling}
+          >
+            {toggling
+              ? wifiStatus.running
+                ? "Stopping…"
+                : "Starting…"
+              : wifiStatus.running
+                ? "Stop"
+                : "Start"}
+          </button>
+        </div>
       </div>
 
       {hotspotError && (
@@ -210,173 +233,244 @@ export function WifiDropPanel({
 
       {wifiStatus.running && wifiStatus.url ? (
         <div className="wifi-active-body">
-          {hotspot.active && (
-            <div className="hotspot-card" aria-label="Direct PC Hotspot connection">
-              <div className="hotspot-card-head">
-                <div className="hotspot-card-title">
-                  <span className="hotspot-step-badge">Step 1</span>
-                  <strong>Join this PC&rsquo;s direct Wi-Fi on iPhone</strong>
-                  <span
-                    className={`status-pill ${hotspot.clientCount > 0 ? "success" : "neutral"}`}
-                  >
-                    {hotspot.clientCount > 0
-                      ? `${hotspot.clientCount} ${hotspot.clientCount === 1 ? "device" : "devices"} joined`
-                      : "Waiting for iPhone"}
+          {isPcHotspotFlow ? (
+            /* Clean side-by-side 2-step Direct PC Hotspot flow (zero nested borders) */
+            <div className="hotspot-flow" aria-label="Direct PC Hotspot setup steps">
+              <div className="hotspot-step-col">
+                <div className="hotspot-step-head">
+                  <span className="step-circle" aria-hidden="true">
+                    1
                   </span>
+                  <div className="hotspot-step-copy">
+                    <div className="hotspot-step-title-row">
+                      <h3>Join PC Wi-Fi</h3>
+                      <span
+                        className={`status-pill ${hotspot.clientCount > 0 ? "success" : "neutral"}`}
+                      >
+                        {hotspot.clientCount > 0
+                          ? `${hotspot.clientCount} ${hotspot.clientCount === 1 ? "device" : "devices"} joined`
+                          : "Waiting for iPhone"}
+                      </span>
+                    </div>
+                    <p>Scan with iPhone Camera and tap Join Network.</p>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="btn tiny"
-                  onClick={() => void handleStopHotspot()}
-                  disabled={togglingHotspot}
-                >
-                  {togglingHotspot ? "Turning off…" : "Turn off Hotspot"}
-                </button>
+
+                <div className="hotspot-step-main">
+                  {hotspotQrDataUri && (
+                    <div className="qr-frame qr-frame--step">
+                      <img
+                        src={hotspotQrDataUri}
+                        alt="QR code to join PC Direct Hotspot Wi-Fi on iPhone"
+                      />
+                    </div>
+                  )}
+
+                  <div className="hotspot-creds">
+                    {hotspot.ssid && (
+                      <div className="hotspot-cred-block">
+                        <span className="hotspot-cred-label">Network name</span>
+                        <code className="mono hotspot-cred-val" title={hotspot.ssid}>
+                          {hotspot.ssid}
+                        </code>
+                      </div>
+                    )}
+                    {hotspot.passphrase && (
+                      <div className="hotspot-cred-block">
+                        <span className="hotspot-cred-label">Password</span>
+                        <div className="hotspot-pass-row">
+                          <code className="mono hotspot-cred-val">{hotspot.passphrase}</code>
+                          <button
+                            type="button"
+                            className="btn tiny"
+                            onClick={() => void handleCopy("hotspotPass", hotspot.passphrase)}
+                          >
+                            {copiedKey === "hotspotPass" ? (
+                              <>
+                                <CheckIcon size={13} />
+                                <span>Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <CopyIcon size={13} />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
 
-              <div className="hotspot-card-body">
-                {hotspotQrDataUri && (
-                  <div className="qr-frame qr-frame-compact">
-                    <img
-                      src={hotspotQrDataUri}
-                      alt="QR code to join PC Direct Hotspot Wi-Fi on iPhone"
-                    />
-                  </div>
-                )}
+              <div className="hotspot-flow-arrow" aria-hidden="true">
+                <ArrowRightIcon size={18} />
+              </div>
 
-                <div className="hotspot-creds">
-                  <p className="hotspot-hint">
-                    Point your iPhone Camera at this Wi-Fi code and tap{" "}
-                    <strong>Join Network</strong> (bypasses your router completely).
-                  </p>
-                  {hotspot.ssid && (
-                    <div className="hotspot-cred-row">
-                      <span className="hotspot-cred-label">Wi-Fi name</span>
-                      <code className="mono hotspot-cred-val">{hotspot.ssid}</code>
+              <div className="hotspot-step-col">
+                <div className="hotspot-step-head">
+                  <span className="step-circle" aria-hidden="true">
+                    2
+                  </span>
+                  <div className="hotspot-step-copy">
+                    <div className="hotspot-step-title-row">
+                      <h3>Open BanDrop</h3>
+                    </div>
+                    <p>Scan again to open the upload page in Safari.</p>
+                  </div>
+                </div>
+
+                <div className="hotspot-step-main">
+                  {qrDataUri && (
+                    <div className="qr-frame qr-frame--step">
+                      <img
+                        src={qrDataUri}
+                        alt="QR code to open BanDrop Wi-Fi upload page on iPhone"
+                      />
                     </div>
                   )}
-                  {hotspot.passphrase && (
-                    <div className="hotspot-cred-row">
-                      <span className="hotspot-cred-label">Password</span>
-                      <code className="mono hotspot-cred-val">{hotspot.passphrase}</code>
-                      <button
-                        type="button"
-                        className="btn tiny"
-                        onClick={() => void handleCopy("hotspotPass", hotspot.passphrase)}
+
+                  <div className="hotspot-creds">
+                    <div className="hotspot-cred-block">
+                      <span className="hotspot-cred-label">Direct address</span>
+                      <div className="copy-field">
+                        <code className="copy-field-value mono" title={wifiStatus.url}>
+                          {displayAddress}
+                        </code>
+                        <button
+                          type="button"
+                          className="btn tiny"
+                          onClick={() => void handleCopy("url", wifiStatus.url)}
+                        >
+                          {copiedKey === "url" ? (
+                            <>
+                              <CheckIcon size={13} />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <CopyIcon size={13} />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {availableAddresses.length > 1 && (
+                      <div
+                        className="wifi-addr-switcher"
+                        role="group"
+                        aria-label="Select local network"
                       >
-                        {copiedKey === "hotspotPass" ? "Copied" : "Copy"}
-                      </button>
-                    </div>
-                  )}
+                        {availableAddresses.map((opt) => {
+                          const active = opt.ip === wifiStatus.lanIp;
+                          return (
+                            <button
+                              key={opt.ip}
+                              type="button"
+                              className={`wifi-addr-pill ${active ? "active" : ""}`}
+                              onClick={() => void handleSelectAddress(opt.ip)}
+                              disabled={switchingIp === opt.ip}
+                              title={`${opt.interfaceName} (${opt.ip})`}
+                            >
+                              <span>{opt.label}</span>
+                              <span className="mono wifi-addr-ip">{opt.ip}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
-          )}
-
-          <div className="wifi-main-row">
-            {qrDataUri && (
-              <div className="qr-frame">
-                <img
-                  src={qrDataUri}
-                  alt="QR code to open BanDrop Wi-Fi upload page on iPhone"
-                />
-              </div>
-            )}
-
-            <div className="wifi-link-col">
-              {isPcHotspotMode && (
-                <div className="hotspot-step-heading">
-                  <span className="hotspot-step-badge">Step 2</span>
-                  <strong>Open BanDrop in iPhone Safari</strong>
+          ) : (
+            /* Standard spacious Wi-Fi / iPhone Hotspot layout */
+            <div className="wifi-main-row">
+              {qrDataUri && (
+                <div className="qr-frame">
+                  <img
+                    src={qrDataUri}
+                    alt="QR code to open BanDrop Wi-Fi upload page on iPhone"
+                  />
                 </div>
               )}
 
-              <p className="wifi-instruction">
-                {isPcHotspotMode ? (
-                  <>
-                    Once your iPhone joins <strong>{hotspot.ssid ?? "this PC's hotspot"}</strong>,
-                    scan this QR code with iPhone Camera to send files directly.
-                  </>
-                ) : wifiStatus.networkKind === "phoneHotspot" ? (
-                  <>
-                    Connected to your <strong>iPhone Personal Hotspot</strong> — scan this QR code
-                    with iPhone Camera to open BanDrop directly.
-                  </>
-                ) : wifiStatus.wifiSsid ? (
-                  <>
-                    Connect your iPhone to <strong>{wifiStatus.wifiSsid}</strong>, then scan this
-                    QR code with iPhone Camera.
-                  </>
-                ) : (
-                  <>
-                    Point your iPhone Camera at this code, or open the link below in Safari on the
-                    same Wi-Fi network.
-                  </>
-                )}
-              </p>
-
-              <div className="copy-field">
-                <code className="copy-field-value mono" title={wifiStatus.url}>
-                  {wifiStatus.lanIp && wifiStatus.port
-                    ? `${wifiStatus.lanIp}:${wifiStatus.port}`
-                    : wifiStatus.url}
-                </code>
-                <button
-                  type="button"
-                  className="btn small"
-                  onClick={() => void handleCopy("url", wifiStatus.url)}
-                >
-                  {copiedKey === "url" ? (
+              <div className="wifi-link-col">
+                <p className="wifi-instruction">
+                  {wifiStatus.networkKind === "phoneHotspot" ? (
                     <>
-                      <CheckIcon size={14} />
-                      <span>Copied</span>
+                      Connected to your <strong>iPhone Personal Hotspot</strong> — scan this QR
+                      code with iPhone Camera to open BanDrop directly.
+                    </>
+                  ) : wifiStatus.wifiSsid ? (
+                    <>
+                      Connect your iPhone to <strong>{wifiStatus.wifiSsid}</strong>, then scan this
+                      QR code with iPhone Camera.
                     </>
                   ) : (
                     <>
-                      <CopyIcon size={14} />
-                      <span>Copy link</span>
+                      Point your iPhone Camera at this code, or open the link below in Safari on
+                      the same Wi-Fi network.
                     </>
                   )}
-                </button>
-              </div>
+                </p>
 
-              {availableAddresses.length > 1 && (
-                <div className="wifi-addr-switcher" role="group" aria-label="Select local network">
-                  <span className="wifi-addr-label">Network:</span>
-                  {availableAddresses.map((opt) => {
-                    const active = opt.ip === wifiStatus.lanIp;
-                    return (
-                      <button
-                        key={opt.ip}
-                        type="button"
-                        className={`wifi-addr-pill ${active ? "active" : ""}`}
-                        onClick={() => void handleSelectAddress(opt.ip)}
-                        disabled={switchingIp === opt.ip}
-                        title={`${opt.interfaceName} (${opt.ip})`}
-                      >
-                        <span>{opt.label}</span>
-                        <span className="mono wifi-addr-ip">{opt.ip}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {wifiDevices.length > 0 && (
-                <div className="wifi-senders-strip">
-                  <span className="status-dot online" />
-                  <span>
-                    Connected over Wi-Fi:{" "}
-                    <strong>{wifiDevices.map((d) => d.name).join(", ")}</strong>
-                  </span>
-                </div>
-              )}
-
-              <div className="inline-actions">
-                {!hotspot.active && (
+                <div className="copy-field">
+                  <code className="copy-field-value mono" title={wifiStatus.url}>
+                    {displayAddress}
+                  </code>
                   <button
                     type="button"
-                    className="btn tiny"
+                    className="btn small"
+                    onClick={() => void handleCopy("url", wifiStatus.url)}
+                  >
+                    {copiedKey === "url" ? (
+                      <>
+                        <CheckIcon size={14} />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <CopyIcon size={14} />
+                        <span>Copy link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {availableAddresses.length > 1 && (
+                  <div
+                    className="wifi-addr-switcher"
+                    role="group"
+                    aria-label="Select local network"
+                  >
+                    <span className="wifi-addr-label">Network</span>
+                    {availableAddresses.map((opt) => {
+                      const active = opt.ip === wifiStatus.lanIp;
+                      return (
+                        <button
+                          key={opt.ip}
+                          type="button"
+                          className={`wifi-addr-pill ${active ? "active" : ""}`}
+                          onClick={() => void handleSelectAddress(opt.ip)}
+                          disabled={switchingIp === opt.ip}
+                          title={`${opt.interfaceName} (${opt.ip})`}
+                        >
+                          <span>{opt.label}</span>
+                          <span className="mono wifi-addr-ip">{opt.ip}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="wifi-actions-bar">
+                  <button
+                    type="button"
+                    className="btn small wifi-hotspot-btn"
                     onClick={() =>
                       void (hotspot.supported ? handleStartHotspot() : handleOpenHotspotSettings())
                     }
@@ -386,72 +480,96 @@ export function WifiDropPanel({
                     <HotspotIcon size={14} />
                     <span>
                       {togglingHotspot
-                        ? "Starting Direct Hotspot…"
+                        ? "Starting Hotspot…"
                         : hotspot.supported
-                          ? "Can't connect? Use Direct PC Hotspot"
-                          : "Open PC Hotspot Settings"}
+                          ? "Direct PC Hotspot"
+                          : "PC Hotspot Settings"}
                     </span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  className="btn tiny"
-                  onClick={() => void handleAllowFirewall()}
-                  disabled={fixingFirewall}
-                  title="Adds Windows Firewall allow rules for BanDrop on Private, Public, and Domain Wi-Fi"
-                >
-                  <ShieldCheckIcon size={14} />
-                  <span>{fixingFirewall ? "Updating firewall…" : "Allow in Firewall"}</span>
-                </button>
-              </div>
-
-              {!hotspot.active && wifiStatus.networkKind !== "phoneHotspot" && (
-                <p className="wifi-alt-tip">
-                  Router blocking devices? Use <strong>Direct PC Hotspot</strong> above or connect
-                  this PC to your iPhone&rsquo;s <strong>Personal Hotspot</strong> — the QR code
-                  updates automatically.
-                </p>
-              )}
-            </div>
-          </div>
-
-          <details className="disclosure">
-            <summary className="disclosure-summary">
-              <span>Connection details</span>
-              <ChevronDownIcon size={15} className="disclosure-chevron" />
-            </summary>
-            <div className="disclosure-body">
-              {wifiStatus.sessionToken && (
-                <div className="detail-row">
-                  <span className="detail-label">Session token</span>
-                  <code className="mono detail-value">{wifiStatus.sessionToken}</code>
                   <button
                     type="button"
-                    className="btn tiny"
-                    onClick={() => void handleCopy("token", wifiStatus.sessionToken)}
+                    className="btn small"
+                    onClick={() => void handleAllowFirewall()}
+                    disabled={fixingFirewall}
+                    title="Adds Windows Firewall allow rules for BanDrop on Private, Public, and Domain Wi-Fi"
                   >
-                    {copiedKey === "token" ? "Copied" : "Copy"}
+                    <ShieldCheckIcon size={14} />
+                    <span>{fixingFirewall ? "Updating…" : "Allow in Firewall"}</span>
                   </button>
                 </div>
-              )}
-              <div className="detail-row">
-                <span className="detail-label">Local discovery</span>
-                <span className="detail-value mono">
-                  {wifiStatus.mdnsService ?? "Direct LAN link active"}
-                </span>
+
+                {wifiStatus.networkKind !== "phoneHotspot" && (
+                  <p className="wifi-alt-tip">
+                    Router blocking Safari? Start <strong>Direct PC Hotspot</strong> or join your
+                    iPhone&rsquo;s <strong>Personal Hotspot</strong> — this QR updates live.
+                  </p>
+                )}
               </div>
-              {wifiStatus.port > 0 && (
-                <div className="detail-row">
-                  <span className="detail-label">Port</span>
-                  <span className="detail-value mono tabular-num">{wifiStatus.port}</span>
-                </div>
-              )}
-              {wifiStatus.firewallHint && (
-                <p className="detail-hint">{wifiStatus.firewallHint}</p>
-              )}
             </div>
-          </details>
+          )}
+
+          {wifiDevices.length > 0 && (
+            <div className="wifi-senders-strip">
+              <span className="status-dot online" />
+              <span>
+                Connected over Wi-Fi:{" "}
+                <strong>{wifiDevices.map((d) => d.name).join(", ")}</strong>
+              </span>
+            </div>
+          )}
+
+          <div className="wifi-footer-bar">
+            <details className="disclosure">
+              <summary className="disclosure-summary">
+                <span>Connection details</span>
+                <ChevronDownIcon size={15} className="disclosure-chevron" />
+              </summary>
+              <div className="disclosure-body">
+                {wifiStatus.sessionToken && (
+                  <div className="detail-row">
+                    <span className="detail-label">Session token</span>
+                    <code className="mono detail-value">{wifiStatus.sessionToken}</code>
+                    <button
+                      type="button"
+                      className="btn tiny"
+                      onClick={() => void handleCopy("token", wifiStatus.sessionToken)}
+                    >
+                      {copiedKey === "token" ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                )}
+                <div className="detail-row">
+                  <span className="detail-label">Local discovery</span>
+                  <span className="detail-value mono">
+                    {wifiStatus.mdnsService ?? "Direct LAN link active"}
+                  </span>
+                </div>
+                {wifiStatus.port > 0 && (
+                  <div className="detail-row">
+                    <span className="detail-label">Port</span>
+                    <span className="detail-value mono tabular-num">{wifiStatus.port}</span>
+                  </div>
+                )}
+                {wifiStatus.firewallHint && (
+                  <p className="detail-hint">{wifiStatus.firewallHint}</p>
+                )}
+              </div>
+            </details>
+
+            {isPcHotspotFlow && (
+              <button
+                type="button"
+                className="btn tiny"
+                onClick={() => void handleAllowFirewall()}
+                disabled={fixingFirewall}
+                title="Adds Windows Firewall allow rules for BanDrop"
+              >
+                <ShieldCheckIcon size={13} />
+                <span>{fixingFirewall ? "Updating…" : "Allow in Firewall"}</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="panel-empty">
@@ -476,7 +594,7 @@ export function WifiDropPanel({
                 disabled={toggling || togglingHotspot}
               >
                 <HotspotIcon size={15} />
-                <span>{togglingHotspot ? "Starting Hotspot…" : "Start Direct PC Hotspot"}</span>
+                <span>{togglingHotspot ? "Starting Hotspot…" : "Direct PC Hotspot"}</span>
               </button>
             )}
           </div>

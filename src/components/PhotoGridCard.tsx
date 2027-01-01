@@ -15,6 +15,7 @@ interface PhotoGridCardProps {
   entry: AfcEntry;
   thumbState: ThumbState;
   checked: boolean;
+  selectionMode?: boolean;
   autoConvertHeic: boolean;
   onRequestThumb: (entry: AfcEntry) => void;
   onCancelPendingThumb: (entry: AfcEntry) => void;
@@ -26,6 +27,7 @@ export const PhotoGridCard = memo(function PhotoGridCard({
   entry,
   thumbState,
   checked,
+  selectionMode = false,
   autoConvertHeic,
   onRequestThumb,
   onCancelPendingThumb,
@@ -77,21 +79,21 @@ export const PhotoGridCard = memo(function PhotoGridCard({
   let badgeTone: "accent" | "neutral" = "neutral";
   if (heicLike) {
     if (autoConvertHeic) {
-      badgeText = `${ext || "HEIC"} → JPG`;
+      badgeText = "JPG";
       badgeTone = "accent";
     } else {
       badgeText = ext || "HEIC";
       badgeTone = "neutral";
     }
   } else if (video) {
-    badgeText = "VIDEO";
+    badgeText = ext || "VIDEO";
     badgeTone = "neutral";
   }
 
   return (
     <div
       ref={cardRef}
-      className={`photo-card ${checked ? "selected" : ""}`}
+      className={`photo-card ${checked ? "selected" : ""} ${selectionMode ? "selection-mode" : ""}`}
     >
       <div className="photo-card-frame">
         <button
@@ -128,12 +130,12 @@ export const PhotoGridCard = memo(function PhotoGridCard({
             )
           ) : video ? (
             <div className="photo-card-placeholder video">
-              <VideoIcon size={28} />
+              <VideoIcon size={26} />
               <span>{ext || "VIDEO"}</span>
             </div>
           ) : (
             <div className="photo-card-placeholder">
-              <FileIcon size={26} />
+              <FileIcon size={24} />
               <span>{ext || "FILE"}</span>
             </div>
           )}
@@ -152,7 +154,16 @@ export const PhotoGridCard = memo(function PhotoGridCard({
         </label>
 
         {badgeText && (
-          <span className={`photo-card-badge ${badgeTone}`}>{badgeText}</span>
+          <span
+            className={`photo-card-badge ${badgeTone}`}
+            title={
+              heicLike && autoConvertHeic
+                ? `${ext || "HEIC"} auto-converts to JPG on copy`
+                : undefined
+            }
+          >
+            {badgeText}
+          </span>
         )}
       </div>
 

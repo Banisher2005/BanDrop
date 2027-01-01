@@ -668,186 +668,13 @@ export function TransferPage({
       </header>
 
       {!activeUsb ? (
-        <div className="dual-workspace">
-          <section className="panel usb-status-panel">
-            <div className="panel-header">
-              <div className="panel-title-group">
-                <span className="panel-icon">
-                  <UsbIcon size={18} />
-                </span>
-                <div>
-                  <div className="panel-title-row">
-                    <h2>USB cable</h2>
-                    <span
-                      className={`status-pill ${
-                        !untrustedUsb
-                          ? "neutral"
-                          : untrustedUsb.trustState === "usbDriverRequired"
-                            ? "danger"
-                            : "warn"
-                      }`}
-                    >
-                      {!untrustedUsb
-                        ? "Not connected"
-                        : untrustedUsb.trustState === "locked"
-                          ? "Locked"
-                          : untrustedUsb.trustState === "trustRequired"
-                            ? "Trust needed"
-                            : "Driver needed"}
-                    </span>
-                  </div>
-                  <p className="panel-subtitle">
-                    Fast direct cable access—no Wi-Fi or iTunes needed.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {!untrustedUsb && (
-              <div className="usb-state-body">
-                <p className="usb-state-lead">
-                  Plug your iPhone into this PC with a Lightning or USB-C cable to browse and
-                  move files directly.
-                </p>
-                <ul className="feature-list">
-                  <li>
-                    <ImageIcon size={16} className="feature-list-icon" />
-                    <div>
-                      <strong>Photos &amp; Videos</strong>
-                      <span>Copy Camera Roll originals straight to Windows.</span>
-                    </div>
-                  </li>
-                  <li>
-                    <AppsIcon size={16} className="feature-list-icon" />
-                    <div>
-                      <strong>Shared App Files</strong>
-                      <span>
-                        Move files both ways with apps like Chrome or VLC.
-                      </span>
-                    </div>
-                  </li>
-                </ul>
-                <div className="state-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={onRefreshDevices}
-                    disabled={loadingDevices}
-                  >
-                    <RefreshIcon size={15} className={loadingDevices ? "spin" : ""} />
-                    <span>Check again</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {untrustedUsb?.trustState === "locked" && (
-              <div className="usb-state-body">
-                <div className="callout warn">
-                  <LockIcon size={18} className="callout-icon" />
-                  <div>
-                    <strong>Unlock {untrustedUsb.name}</strong>
-                    <p>
-                      Enter your passcode or unlock with Face ID on your iPhone so Windows can
-                      connect over USB.
-                    </p>
-                  </div>
-                </div>
-                <div className="state-actions">
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={onRefreshDevices}
-                    disabled={loadingDevices}
-                  >
-                    <RefreshIcon size={15} className={loadingDevices ? "spin" : ""} />
-                    <span>Retry</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {untrustedUsb?.trustState === "trustRequired" && (
-              <div className="usb-state-body">
-                <div className="callout accent">
-                  <ShieldCheckIcon size={18} className="callout-icon" />
-                  <div>
-                    <strong>Trust this computer on {untrustedUsb.name}</strong>
-                    <ol className="step-list">
-                      <li>Unlock your iPhone and tap <strong>Trust</strong> if prompted.</li>
-                      <li>Click <strong>Pair iPhone</strong> below to complete the connection.</li>
-                    </ol>
-                  </div>
-                </div>
-                <div className="state-actions">
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() => void handlePair(untrustedUsb.id)}
-                    disabled={pairing}
-                  >
-                    <ShieldCheckIcon size={15} />
-                    <span>{pairing ? "Pairing…" : "Pair iPhone"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={onRefreshDevices}
-                    disabled={loadingDevices}
-                  >
-                    Check again
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {untrustedUsb?.trustState === "usbDriverRequired" && (
-              <div className="usb-state-body">
-                <div className="callout danger">
-                  <AlertTriangleIcon size={18} className="callout-icon" />
-                  <div>
-                    <strong>Windows USB driver needed</strong>
-                    <p>
-                      {untrustedUsb.detail ||
-                        "Install a WinUSB or Apple Mobile Device USB driver so BanDrop can read your iPhone over cable."}
-                    </p>
-                    <p className="callout-note">
-                      Tip: Wi-Fi Drop on the right works right now with zero drivers.
-                    </p>
-                  </div>
-                </div>
-                <div className="state-actions">
-                  <a
-                    className="btn primary"
-                    href="ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <span>Get Apple Devices (Microsoft Store)</span>
-                    <ExternalLinkIcon size={14} />
-                  </a>
-                  <a
-                    className="btn"
-                    href={untrustedUsb.helpUrl || "https://zadig.akeo.ie/"}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    <span>Zadig WinUSB guide</span>
-                    <ExternalLinkIcon size={14} />
-                  </a>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={onRefreshDevices}
-                    disabled={loadingDevices}
-                  >
-                    Check again
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-
+        <div
+          className={`dual-workspace ${
+            wifiStatus.running && wifiStatus.hotspot?.active && !untrustedUsb
+              ? "dual-workspace--hotspot"
+              : ""
+          }`}
+        >
           <WifiDropPanel
             wifiStatus={wifiStatus}
             wifiDevices={wifiDevices}
@@ -856,6 +683,224 @@ export function TransferPage({
             onWifiStatusChange={onWifiStatusChange}
             onCopied={onNotify}
           />
+
+          <section
+            className={`panel usb-status-panel ${
+              wifiStatus.running && wifiStatus.hotspot?.active && !untrustedUsb
+                ? "usb-status-panel--compact"
+                : ""
+            }`}
+          >
+            {wifiStatus.running && wifiStatus.hotspot?.active && !untrustedUsb ? (
+              <div className="usb-compact-row">
+                <div className="panel-title-group">
+                  <span className="panel-icon">
+                    <UsbIcon size={18} />
+                  </span>
+                  <div>
+                    <div className="panel-title-row">
+                      <h2>USB cable</h2>
+                      <span className="status-pill neutral">Not connected</span>
+                    </div>
+                    <p className="panel-subtitle">
+                      Plug in a Lightning or USB-C cable anytime to browse Camera Roll &amp; Shared
+                      App files directly at full USB speed.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={onRefreshDevices}
+                  disabled={loadingDevices}
+                >
+                  <RefreshIcon size={14} className={loadingDevices ? "spin" : ""} />
+                  <span>Check cable</span>
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="panel-header">
+                  <div className="panel-title-group">
+                    <span className="panel-icon">
+                      <UsbIcon size={18} />
+                    </span>
+                    <div className="panel-title-block">
+                      <div className="panel-title-row">
+                        <h2>USB cable</h2>
+                        <span
+                          className={`status-pill ${
+                            !untrustedUsb
+                              ? "neutral"
+                              : untrustedUsb.trustState === "usbDriverRequired"
+                                ? "danger"
+                                : "warn"
+                          }`}
+                        >
+                          {!untrustedUsb
+                            ? "Not connected"
+                            : untrustedUsb.trustState === "locked"
+                              ? "Locked"
+                              : untrustedUsb.trustState === "trustRequired"
+                                ? "Trust needed"
+                                : "Driver needed"}
+                        </span>
+                      </div>
+                      <p className="panel-subtitle">
+                        Fastest direct cable transfer — zero Wi-Fi needed.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {!untrustedUsb && (
+                  <div className="usb-state-body">
+                    <p className="usb-state-lead">
+                      Plug your iPhone into this PC with a Lightning or USB-C cable to browse and
+                      copy files directly.
+                    </p>
+                    <ul className="usb-capability-list">
+                      <li>
+                        <ImageIcon size={16} className="usb-cap-icon" />
+                        <div>
+                          <strong>Photos &amp; Videos</strong>
+                          <span>Camera Roll previews &amp; free HEIC → JPG export.</span>
+                        </div>
+                      </li>
+                      <li>
+                        <AppsIcon size={16} className="usb-cap-icon" />
+                        <div>
+                          <strong>Documents &amp; App Files</strong>
+                          <span>Two-way transfer with apps like Chrome or VLC.</span>
+                        </div>
+                      </li>
+                    </ul>
+                    <div className="state-actions">
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={onRefreshDevices}
+                        disabled={loadingDevices}
+                      >
+                        <RefreshIcon size={14} className={loadingDevices ? "spin" : ""} />
+                        <span>Check again</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {untrustedUsb?.trustState === "locked" && (
+                  <div className="usb-state-body">
+                    <div className="callout warn">
+                      <LockIcon size={18} className="callout-icon" />
+                      <div>
+                        <strong>Unlock {untrustedUsb.name}</strong>
+                        <p>
+                          Enter your passcode or unlock with Face ID on your iPhone so Windows can
+                          connect over USB.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="state-actions">
+                      <button
+                        type="button"
+                        className="btn primary small"
+                        onClick={onRefreshDevices}
+                        disabled={loadingDevices}
+                      >
+                        <RefreshIcon size={14} className={loadingDevices ? "spin" : ""} />
+                        <span>Retry</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {untrustedUsb?.trustState === "trustRequired" && (
+                  <div className="usb-state-body">
+                    <div className="callout accent">
+                      <ShieldCheckIcon size={18} className="callout-icon" />
+                      <div>
+                        <strong>Trust this computer on {untrustedUsb.name}</strong>
+                        <ol className="step-list">
+                          <li>
+                            Unlock your iPhone and tap <strong>Trust</strong> if prompted.
+                          </li>
+                          <li>
+                            Click <strong>Pair iPhone</strong> below to complete the connection.
+                          </li>
+                        </ol>
+                      </div>
+                    </div>
+                    <div className="state-actions">
+                      <button
+                        type="button"
+                        className="btn primary small"
+                        onClick={() => void handlePair(untrustedUsb.id)}
+                        disabled={pairing}
+                      >
+                        <ShieldCheckIcon size={14} />
+                        <span>{pairing ? "Pairing…" : "Pair iPhone"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={onRefreshDevices}
+                        disabled={loadingDevices}
+                      >
+                        Check again
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {untrustedUsb?.trustState === "usbDriverRequired" && (
+                  <div className="usb-state-body">
+                    <div className="callout danger">
+                      <AlertTriangleIcon size={18} className="callout-icon" />
+                      <div>
+                        <strong>Windows USB driver needed</strong>
+                        <p>
+                          {untrustedUsb.detail ||
+                            "Install a WinUSB or Apple Mobile Device USB driver so BanDrop can read your iPhone over cable."}
+                        </p>
+                        <p className="callout-note">
+                          Tip: Wi-Fi Drop works right now with zero drivers.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="state-actions">
+                      <a
+                        className="btn primary small"
+                        href="ms-windows-store://pdp/?ProductId=9NP83LWLPZ9K"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <span>Get Apple Devices</span>
+                        <ExternalLinkIcon size={13} />
+                      </a>
+                      <a
+                        className="btn small"
+                        href={untrustedUsb.helpUrl || "https://zadig.akeo.ie/"}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <span>Zadig guide</span>
+                        <ExternalLinkIcon size={13} />
+                      </a>
+                      <button
+                        type="button"
+                        className="btn small"
+                        onClick={onRefreshDevices}
+                        disabled={loadingDevices}
+                      >
+                        Check again
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
         </div>
       ) : (
         <div className="connected-workspace">
@@ -961,46 +1006,46 @@ export function TransferPage({
           ) : (
             <section className="browser-shell" aria-label="iPhone file browser">
               <div className="browser-header">
-                <div className="source-pills" role="tablist" aria-label="iPhone file sources">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={sourceTab === "photos"}
-                    className={`source-pill ${sourceTab === "photos" ? "active" : ""}`}
-                    onClick={() => setSourceTab("photos")}
-                  >
-                    <ImageIcon size={16} />
-                    <span>Photos &amp; Videos</span>
-                  </button>
+                <div className="browser-header-row">
+                  <div className="source-pills" role="tablist" aria-label="iPhone file sources">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sourceTab === "photos"}
+                      className={`source-pill ${sourceTab === "photos" ? "active" : ""}`}
+                      onClick={() => setSourceTab("photos")}
+                    >
+                      <ImageIcon size={16} />
+                      <span>Photos &amp; Videos</span>
+                    </button>
 
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={sourceTab === "apps"}
-                    className={`source-pill ${sourceTab === "apps" ? "active" : ""}`}
-                    onClick={() => setSourceTab("apps")}
-                  >
-                    <FileTextIcon size={16} />
-                    <span>Documents &amp; App Files</span>
-                    {sharedApps.length > 0 && (
-                      <span className="pill-count tabular-num">{sharedApps.length}</span>
-                    )}
-                  </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sourceTab === "apps"}
+                      className={`source-pill ${sourceTab === "apps" ? "active" : ""}`}
+                      onClick={() => setSourceTab("apps")}
+                    >
+                      <FileTextIcon size={16} />
+                      <span>Documents &amp; App Files</span>
+                      {sharedApps.length > 0 && (
+                        <span className="pill-count tabular-num">{sharedApps.length}</span>
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={sourceTab === "media"}
-                    className={`source-pill ${sourceTab === "media" ? "active" : ""}`}
-                    onClick={() => setSourceTab("media")}
-                  >
-                    <FolderIcon size={16} />
-                    <span>All Media Folders</span>
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sourceTab === "media"}
+                      className={`source-pill ${sourceTab === "media" ? "active" : ""}`}
+                      onClick={() => setSourceTab("media")}
+                    >
+                      <FolderIcon size={16} />
+                      <span>All Media Folders</span>
+                    </button>
+                  </div>
 
-                {sourceTab === "photos" && (
-                  <div className="source-subbar photos-subbar">
+                  {sourceTab === "photos" && (
                     <button
                       type="button"
                       className={`heic-toggle-pill ${autoConvertHeic ? "is-on" : "is-off"}`}
@@ -1008,20 +1053,15 @@ export function TransferPage({
                       aria-pressed={autoConvertHeic}
                       title={
                         autoConvertHeic
-                          ? "Auto-converting HEIC/AVIF to free JPG"
-                          : "Auto-converting HEIC/AVIF to free JPG (off — click to enable)"
+                          ? "Free automatic HEIC/AVIF → JPG conversion is On (click to save original HEIC)"
+                          : "Saving original HEIC/AVIF files untouched (click to auto-convert to JPG for free)"
                       }
                     >
                       <SparkleIcon size={14} />
                       <span>HEIC → JPG: {autoConvertHeic ? "On" : "Off"}</span>
                     </button>
-                    <p className="source-tip">
-                      {autoConvertHeic
-                        ? "iPhone HEIC/AVIF photos convert to standard JPG automatically for free. Click any photo to preview."
-                        : "Saving original HEIC/AVIF files untouched. Click any photo to preview."}
-                    </p>
-                  </div>
-                )}
+                  )}
+                </div>
 
                 {sourceTab === "apps" && (
                   <div className="source-subbar">
@@ -1345,6 +1385,7 @@ export function TransferPage({
                                 entry={entry}
                                 thumbState={thumbCache[key]}
                                 checked={selectedPaths.has(entry.path)}
+                                selectionMode={selectedPaths.size > 0}
                                 autoConvertHeic={autoConvertHeic}
                                 onRequestThumb={requestThumbnail}
                                 onCancelPendingThumb={cancelPendingThumbnail}

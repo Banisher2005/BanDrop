@@ -192,60 +192,63 @@ export function ActivityPage({
             return (
               <article key={item.id} className="activity-row">
                 <div className="activity-row-top">
-                  <div className="activity-row-main">
-                    <div className="activity-title-line">
-                      <span
-                        className={`direction-chip ${isSend ? "send" : "receive"}`}
-                        title={isSend ? "Sent from PC to iPhone" : "Copied from iPhone to PC"}
-                      >
-                        {isSend ? (
-                          <ArrowUpRightIcon size={13} />
-                        ) : (
-                          <ArrowDownLeftIcon size={13} />
-                        )}
-                        <span>{isSend ? "PC → iPhone" : "iPhone → PC"}</span>
-                      </span>
+                  <div className="activity-row-lead">
+                    <span
+                      className={`activity-dir-icon ${isSend ? "send" : "receive"}`}
+                      title={isSend ? "Sent from PC to iPhone" : "Copied from iPhone to PC"}
+                    >
+                      {isSend ? (
+                        <ArrowUpRightIcon size={16} />
+                      ) : (
+                        <ArrowDownLeftIcon size={16} />
+                      )}
+                    </span>
 
-                      <span className="transport-chip">
-                        {item.transport === "usb" ? "USB" : "Wi-Fi"}
-                      </span>
+                    <div className="activity-row-main">
+                      <div className="activity-title-line">
+                        <strong className="activity-filename" title={item.fileName}>
+                          {item.fileName}
+                        </strong>
 
-                      <strong className="activity-filename" title={item.fileName}>
-                        {item.fileName}
-                      </strong>
-
-                      {item.convertedFrom && (
-                        <span
-                          className="converted-chip"
-                          title={`Converted from ${item.convertedFrom} to standard JPG for Windows compatibility`}
-                        >
-                          {item.convertedFrom} → JPG
+                        <span className={`status-pill ${statusMeta.tone}`}>
+                          {statusMeta.label}
                         </span>
-                      )}
 
-                      <span className={`status-pill ${statusMeta.tone}`}>
-                        {statusMeta.label}
-                      </span>
-                    </div>
+                        {item.convertedFrom && (
+                          <span
+                            className="converted-chip"
+                            title={`Converted from ${item.convertedFrom} to standard JPG for Windows compatibility`}
+                          >
+                            {item.convertedFrom} → JPG
+                          </span>
+                        )}
+                      </div>
 
-                    <div className="activity-meta-line tabular-num">
-                      <span>{item.deviceName}</span>
-                      <span aria-hidden="true">·</span>
-                      <span title={formatFullTimestamp(item.updatedAtMs)}>
-                        {formatTimestamp(item.updatedAtMs)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {item.status === "completed"
-                          ? formatBytes(item.totalBytes ?? item.transferredBytes)
-                          : `${formatBytes(item.transferredBytes)} / ${formatBytes(item.totalBytes)}`}
-                      </span>
-                      {item.status === "active" && item.speedBytesPerSec > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{formatSpeed(item.speedBytesPerSec)}</span>
-                        </>
-                      )}
+                      <div className="activity-meta-line tabular-num">
+                        <span>{isSend ? "PC to iPhone" : "iPhone to PC"}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.transport === "usb" ? "USB" : "Wi-Fi"}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{item.deviceName}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {item.status === "completed"
+                            ? formatBytes(item.totalBytes ?? item.transferredBytes)
+                            : `${formatBytes(item.transferredBytes)} / ${formatBytes(item.totalBytes)}`}
+                        </span>
+                        {item.status === "active" && item.speedBytesPerSec > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="activity-speed">
+                              {formatSpeed(item.speedBytesPerSec)}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span title={formatFullTimestamp(item.updatedAtMs)}>
+                          {formatTimestamp(item.updatedAtMs)}
+                        </span>
+                      </div>
                     </div>
                   </div>
 

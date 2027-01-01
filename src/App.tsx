@@ -442,6 +442,7 @@ export default function App() {
         activityBadgeCount={liveQueueCount + pendingTransfers.length}
         usbConnected={Boolean(activeTrustedUsb)}
         wifiRunning={wifiStatus.running}
+        wifiNetworkKind={wifiStatus.networkKind}
         resolvedTheme={resolvedTheme}
         onToggleTheme={handleToggleSidebarTheme}
       />

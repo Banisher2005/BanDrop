@@ -26,18 +26,18 @@ export function BanDropLogo({ size = 28, ...props }: IconProps) {
       aria-hidden="true"
       {...props}
     >
-      <rect width="28" height="28" rx="8" fill="var(--accent)" />
+      <rect width="28" height="28" rx="8.5" fill="var(--accent)" />
       <path
-        d="M9.5 16.25V8.75M9.5 8.75L6.5 11.75M9.5 8.75L12.5 11.75"
+        d="M9.75 17V9M9.75 9L6.75 12M9.75 9L12.75 12"
         stroke="#FFFFFF"
-        strokeWidth="2"
+        strokeWidth="2.1"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
       <path
-        d="M18.5 11.75V19.25M18.5 19.25L15.5 16.25M18.5 19.25L21.5 16.25"
+        d="M18.25 11V19M18.25 19L15.25 16M18.25 19L21.25 16"
         stroke="#FFFFFF"
-        strokeWidth="2"
+        strokeWidth="2.1"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -483,6 +483,15 @@ export function HotspotIcon({ size = 16, ...props }: IconProps) {
       <path d="M15.5 8.5a5 5 0 0 1 0 7" />
       <path d="M5.5 5.5a9 9 0 0 0 0 13" />
       <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+    </svg>
+  );
+}
+
+export function ArrowRightIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...props}>
+      <path d="M5 12h14" />
+      <path d="m13 6 6 6-6 6" />
     </svg>
   );
 }

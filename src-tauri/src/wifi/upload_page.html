@@ -7,24 +7,25 @@
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f6f7f9;
+      --bg: #f4f5f7;
       --surface: #ffffff;
-      --surface-subtle: #f1f3f6;
-      --border: #e2e6ec;
-      --border-strong: #cbd2dc;
-      --text: #111827;
-      --text-secondary: #4b5563;
-      --text-muted: #5c6573;
-      --accent: #0f62fe;
-      --accent-solid: #0f62fe;
-      --accent-solid-hover: #004ad7;
-      --accent-soft: #ebf2ff;
-      --success: #15803d;
-      --success-soft: #eaf8ee;
+      --surface-subtle: #f7f8fa;
+      --border: #e3e6ec;
+      --border-strong: #cdd3de;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #526075;
+      --accent: #2563eb;
+      --accent-solid: #2563eb;
+      --accent-solid-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --success: #047857;
+      --success-soft: #ecfdf5;
       --warn: #92400e;
-      --warn-soft: #fef4e6;
-      --danger: #b91c1c;
-      --danger-soft: #fdecec;
+      --warn-soft: #fffbeb;
+      --danger: #be123c;
+      --danger-soft: #fff1f2;
       --radius-sm: 8px;
       --radius-md: 12px;
       --radius-lg: 16px;
@@ -35,30 +36,35 @@
 
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0e1116;
-        --surface: #161b22;
-        --surface-subtle: #1d232c;
-        --border: #2b3340;
-        --border-strong: #3d4859;
-        --text: #f0f4f8;
-        --text-secondary: #b4beca;
-        --text-muted: #8b96a5;
+        --bg: #0d1017;
+        --surface: #141821;
+        --surface-subtle: #1b202c;
+        --border: #252c3b;
+        --border-strong: #343e52;
+        --text: #f1f5f9;
+        --text-secondary: #94a3b8;
+        --text-muted: #64748b;
         --accent: #60a5fa;
         --accent-solid: #2563eb;
-        --accent-solid-hover: #1d4ed8;
-        --accent-soft: rgba(96, 165, 250, 0.16);
-        --success: #4ade80;
-        --success-soft: rgba(74, 222, 128, 0.14);
+        --accent-solid-hover: #3b82f6;
+        --accent-soft: rgba(59, 130, 246, 0.14);
+        --accent-border: rgba(59, 130, 246, 0.36);
+        --success: #34d399;
+        --success-soft: rgba(16, 185, 129, 0.14);
         --warn: #fbbf24;
-        --warn-soft: rgba(251, 191, 36, 0.14);
-        --danger: #f87171;
-        --danger-soft: rgba(248, 113, 113, 0.15);
+        --warn-soft: rgba(245, 158, 11, 0.14);
+        --danger: #fb7185;
+        --danger-soft: rgba(244, 63, 94, 0.15);
       }
     }
 
     * {
       box-sizing: border-box;
       -webkit-tap-highlight-color: transparent;
+    }
+
+    [hidden] {
+      display: none !important;
     }
 
     html {
@@ -84,7 +90,7 @@
     }
 
     .wrap {
-      max-width: 520px;
+      max-width: 480px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
@@ -94,7 +100,7 @@
     .header {
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 6px;
       padding: 4px 2px 2px;
     }
 
@@ -109,24 +115,18 @@
     .brand {
       display: inline-flex;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
     }
 
-    .brand-mark {
-      width: 34px;
-      height: 34px;
-      border-radius: 10px;
-      background: var(--accent-solid);
-      color: #ffffff;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
+    .brand-icon {
+      color: var(--accent);
       flex-shrink: 0;
+      display: block;
     }
 
     .brand h1 {
       margin: 0;
-      font-size: 1.35rem;
+      font-size: 1.32rem;
       font-weight: 700;
       letter-spacing: -0.025em;
       line-height: 1.15;
@@ -135,17 +135,17 @@
     .sub {
       margin: 0;
       color: var(--text-secondary);
-      font-size: 0.92rem;
-      max-width: 44ch;
+      font-size: 0.9rem;
+      max-width: 42ch;
     }
 
     .conn-badge {
       display: inline-flex;
       align-items: center;
-      gap: 7px;
+      gap: 6px;
       padding: 5px 11px;
       border-radius: var(--radius-pill);
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       font-weight: 600;
       background: var(--surface);
       border: 1px solid var(--border);
@@ -207,9 +207,9 @@
       align-items: center;
       justify-content: center;
       text-align: center;
-      gap: 8px;
-      min-height: 132px;
-      padding: 22px 16px;
+      gap: 10px;
+      min-height: 154px;
+      padding: 26px 18px;
       border-radius: var(--radius-md);
       border: 1.5px dashed var(--border-strong);
       background: var(--surface-subtle);
@@ -230,8 +230,8 @@
     }
 
     .picker-icon {
-      width: 40px;
-      height: 40px;
+      width: 44px;
+      height: 44px;
       border-radius: var(--radius-pill);
       background: var(--surface);
       border: 1px solid var(--border);
@@ -242,7 +242,7 @@
     }
 
     .picker-title {
-      font-size: 0.98rem;
+      font-size: 1rem;
       font-weight: 650;
       color: var(--text);
     }
@@ -250,7 +250,7 @@
     .picker-hint {
       font-size: 0.83rem;
       color: var(--text-secondary);
-      max-width: 34ch;
+      max-width: 32ch;
     }
 
     .selection-summary {
@@ -258,10 +258,6 @@
       flex-direction: column;
       gap: 10px;
       padding-top: 2px;
-    }
-
-    .selection-summary[hidden] {
-      display: none;
     }
 
     .selection-bar {
@@ -299,7 +295,7 @@
       margin: 0;
       padding: 0;
       border-top: 1px solid var(--border);
-      max-height: 168px;
+      max-height: 176px;
       overflow-y: auto;
     }
 
@@ -311,6 +307,10 @@
       padding: 8px 0;
       border-bottom: 1px solid var(--border);
       font-size: 0.85rem;
+    }
+
+    .selected-item:last-child {
+      border-bottom: 0;
     }
 
     .selected-name {
@@ -340,10 +340,6 @@
       line-height: 1.45;
     }
 
-    .awake-note[hidden] {
-      display: none;
-    }
-
     .awake-note svg {
       flex-shrink: 0;
       margin-top: 1px;
@@ -354,12 +350,8 @@
       border-radius: var(--radius-sm);
       background: var(--danger-soft);
       color: var(--danger);
-      font-size: 0.86rem;
+      font-size: 0.85rem;
       line-height: 1.45;
-    }
-
-    .alert-box[hidden] {
-      display: none;
     }
 
     .primary-btn {
@@ -371,7 +363,7 @@
       background: var(--accent-solid);
       color: #ffffff;
       font-family: inherit;
-      font-size: 1rem;
+      font-size: 0.98rem;
       font-weight: 650;
       display: inline-flex;
       align-items: center;
@@ -390,7 +382,7 @@
     }
 
     .primary-btn:disabled {
-      opacity: 0.48;
+      opacity: 0.45;
       cursor: not-allowed;
     }
 
@@ -406,7 +398,7 @@
     }
 
     .field-label {
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       font-weight: 600;
       color: var(--text-secondary);
     }
@@ -471,11 +463,6 @@
       outline-offset: 2px;
     }
 
-    .divider {
-      height: 1px;
-      background: var(--border);
-    }
-
     .disclosure {
       border-top: 1px solid var(--border);
       padding-top: 12px;
@@ -487,7 +474,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       font-weight: 600;
       color: var(--text-secondary);
       cursor: pointer;
@@ -517,12 +504,12 @@
       margin-top: 12px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 12px;
     }
 
     .disclosure-help {
       margin: 0;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       color: var(--text-muted);
       line-height: 1.45;
     }
@@ -537,7 +524,7 @@
 
     .queue-title {
       margin: 0;
-      font-size: 0.96rem;
+      font-size: 0.95rem;
       font-weight: 650;
       color: var(--text);
     }
@@ -590,7 +577,7 @@
     }
 
     .transfer-status {
-      font-size: 0.83rem;
+      font-size: 0.82rem;
       color: var(--text-secondary);
       font-variant-numeric: tabular-nums;
       line-height: 1.4;
@@ -613,7 +600,7 @@
 
     .progress-track {
       width: 100%;
-      height: 7px;
+      height: 6px;
       border-radius: var(--radius-pill);
       background: var(--surface-subtle);
       overflow: hidden;
@@ -624,33 +611,24 @@
       height: 100%;
       width: 0%;
       border-radius: var(--radius-pill);
-      background: var(--accent);
+      background: var(--accent-solid);
       transition: width 140ms ease;
     }
 
     .progress-fill.waiting {
-      width: 35%;
-      animation: indeterminate 1.3s ease-in-out infinite;
+      width: 28%;
+      opacity: 0.65;
     }
 
     .progress-fill.ok {
       width: 100%;
       background: var(--success);
-      animation: none;
+      opacity: 1;
     }
 
     .progress-fill.err {
       background: var(--danger);
-      animation: none;
-    }
-
-    @keyframes indeterminate {
-      0% {
-        transform: translateX(-100%);
-      }
-      100% {
-        transform: translateX(300%);
-      }
+      opacity: 1;
     }
 
     .footer-note {
@@ -666,13 +644,11 @@
     <header class="header">
       <div class="header-top">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 16V4" />
-              <path d="m7 9 5-5 5 5" />
-              <path d="M5 17v1.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V17" />
-            </svg>
-          </span>
+          <svg class="brand-icon" width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <rect width="28" height="28" rx="8.5" fill="currentColor" />
+            <path d="M9.75 17V9M9.75 9L6.75 12M9.75 9L12.75 12" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M18.25 11V19M18.25 19L15.25 16M18.25 19L21.25 16" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
           <h1>BanDrop</h1>
         </div>
         <div id="connBadge" class="conn-badge" data-state="checking" role="status" aria-live="polite">
@@ -680,7 +656,7 @@
           <span id="connText">Checking PC…</span>
         </div>
       </div>
-      <p class="sub">Send directly to your Windows PC over local Wi-Fi.</p>
+      <p class="sub">Send photos, videos, or documents straight to your Windows PC.</p>
     </header>
 
     <section class="panel" aria-label="Send files to PC">
@@ -688,14 +664,14 @@
         <input id="files" class="sr-only picker-input" type="file" multiple />
         <label id="pickerZone" class="picker-zone" for="files">
           <span class="picker-icon" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 15V4" />
               <path d="m7.5 8.5 4.5-4.5 4.5 4.5" />
               <path d="M4 16.5v1.5A2 2 0 0 0 6 20h12a2 2 0 0 0 2-2v-1.5" />
             </svg>
           </span>
           <span id="pickerTitle" class="picker-title">Choose photos, videos, or files</span>
-          <span class="picker-hint">Photo Library, iCloud Drive, Files app, Downloads, or Voice Memos</span>
+          <span class="picker-hint">Photo Library, Files app, iCloud Drive, Downloads, or Voice Memos</span>
         </label>
       </div>
 
@@ -708,7 +684,7 @@
       </div>
 
       <div id="awakeNote" class="awake-note" hidden>
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="9" />
           <path d="M12 8v4.5" />
           <path d="M12 16h.01" />
@@ -722,38 +698,38 @@
         <span>Send to PC</span>
       </button>
 
-      <div class="divider" aria-hidden="true"></div>
-
-      <div class="field-group">
-        <label class="field-label" for="deviceName">Device name shown on PC</label>
-        <input id="deviceName" class="field-input" type="text" value="iPhone (Safari)" maxlength="64" autocomplete="off" />
-      </div>
-
       <details id="manualTokenDetails" class="disclosure">
         <summary class="disclosure-summary">
-          <span>Manual token</span>
-          <svg class="disclosure-chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <span>Device name &amp; manual token</span>
+          <svg class="disclosure-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m6 9 6 6 6-6" />
           </svg>
         </summary>
         <div class="disclosure-body">
-          <label class="field-label" for="token">Session token from BanDrop on PC</label>
-          <div class="token-row">
-            <input
-              id="token"
-              class="field-input field-input--mono"
-              type="password"
-              placeholder="Paste session token"
-              autocomplete="off"
-              autocapitalize="off"
-              autocorrect="off"
-              spellcheck="false"
-            />
-            <button id="verifyBtn" type="button" class="secondary-btn">Connect</button>
+          <div class="field-group">
+            <label class="field-label" for="deviceName">Device name shown on PC</label>
+            <input id="deviceName" class="field-input" type="text" value="iPhone (Safari)" maxlength="64" autocomplete="off" />
           </div>
-          <p class="disclosure-help">
-            Scanning the QR code fills this automatically. Only enter a token manually if you typed the address yourself.
-          </p>
+
+          <div class="field-group">
+            <label class="field-label" for="token">Session token from BanDrop on PC</label>
+            <div class="token-row">
+              <input
+                id="token"
+                class="field-input field-input--mono"
+                type="password"
+                placeholder="Paste session token"
+                autocomplete="off"
+                autocapitalize="off"
+                autocorrect="off"
+                spellcheck="false"
+              />
+              <button id="verifyBtn" type="button" class="secondary-btn">Connect</button>
+            </div>
+            <p class="disclosure-help">
+              Scanning the QR code fills this automatically. Only enter a token manually if you typed the address yourself.
+            </p>
+          </div>
         </div>
       </details>
     </section>
@@ -767,7 +743,7 @@
     </section>
 
     <footer class="footer-note">
-      Stays strictly on your local Wi-Fi — no cloud upload, every file requires PC approval.
+      Stays strictly on your local network — no cloud upload, every file requires PC approval.
     </footer>
   </main>
 
@@ -1089,7 +1065,6 @@
         }
       }
 
-      // Initialize token handling on page load
       const params = new URLSearchParams(window.location.search);
       const urlToken = (params.get("token") || "").trim();
       const serverVerifiedQr = document.cookie.split(";").some((c) => c.trim() === "bandrop_qr_ok=1");

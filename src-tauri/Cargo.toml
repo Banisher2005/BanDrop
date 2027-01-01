@@ -1,6 +1,6 @@
 [package]
 name = "phonebridge"
-version = "1.2.0"
+version = "1.2.1"
 description = "Stream photos, videos, and documents directly between an iPhone and Windows over USB or local Wi-Fi."
 authors = ["BanDrop Contributors"]
 license = "MIT OR Apache-2.0"

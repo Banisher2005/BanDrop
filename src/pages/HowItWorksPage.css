@@ -138,7 +138,7 @@
   padding: 2px 9px;
   border-radius: var(--radius-pill, 999px);
   background: var(--accent-soft, rgba(15, 98, 254, 0.1));
-  color: var(--accent, #0f62fe);
+  color: var(--accent, #2563eb);
   font-size: 0.78rem;
   font-weight: 600;
   line-height: 1.35;
@@ -157,7 +157,7 @@
   padding: 10px 16px;
   border: 1px solid transparent;
   border-radius: var(--radius-md, 10px);
-  background: var(--accent, #0f62fe);
+  background: var(--accent, #2563eb);
   color: #ffffff;
   font-family: inherit;
   font-size: 0.9rem;
@@ -177,7 +177,7 @@
 }
 
 .guide-cta:focus-visible {
-  outline: 2px solid var(--accent, #0f62fe);
+  outline: 2px solid var(--accent, #2563eb);
   outline-offset: 2px;
 }
 
@@ -256,7 +256,7 @@
 }
 
 .guide-th-label .guide-icon {
-  color: var(--accent, #0f62fe);
+  color: var(--accent, #2563eb);
 }
 
 .guide-table tbody th,
@@ -329,11 +329,11 @@
 }
 
 .guide-tab--active .guide-icon {
-  color: var(--accent, #0f62fe);
+  color: var(--accent, #2563eb);
 }
 
 .guide-tab:focus-visible {
-  outline: 2px solid var(--accent, #0f62fe);
+  outline: 2px solid var(--accent, #2563eb);
   outline-offset: 2px;
 }
 
@@ -367,7 +367,7 @@
   height: 28px;
   border-radius: var(--radius-pill, 999px);
   background: var(--accent-soft, rgba(15, 98, 254, 0.1));
-  color: var(--accent, #0f62fe);
+  color: var(--accent, #2563eb);
   font-size: 0.84rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -560,7 +560,7 @@
 }
 
 .guide-spec-icon {
-  color: var(--accent, #0f62fe);
+  color: var(--accent, #2563eb);
   display: inline-flex;
   align-items: center;
   margin-top: 1px;
@@ -615,7 +615,7 @@
 }
 
 .guide-faq-summary:focus-visible {
-  outline: 2px solid var(--accent, #0f62fe);
+  outline: 2px solid var(--accent, #2563eb);
   outline-offset: -2px;
 }
 
