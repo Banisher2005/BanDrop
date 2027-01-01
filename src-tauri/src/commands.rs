@@ -11,6 +11,7 @@ use crate::usb::afc_browser::{
 use crate::usb::discovery::{
     DeviceConnectionType, DeviceTrustState, UnifiedDevice, UsbDeviceManager,
 };
+use crate::wifi::hotspot::open_hotspot_settings as launch_hotspot_settings;
 use crate::wifi::server::{WifiServerController, WifiServerStatus};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -222,6 +223,42 @@ pub async fn stop_wifi_server(state: State<'_, AppState>) -> Result<WifiServerSt
 #[tauri::command]
 pub async fn get_wifi_status(state: State<'_, AppState>) -> Result<WifiServerStatus, UiError> {
     Ok(state.wifi_controller.status().await)
+}
+
+#[tauri::command]
+pub async fn select_wifi_address(
+    state: State<'_, AppState>,
+    ip: String,
+) -> Result<WifiServerStatus, UiError> {
+    state
+        .wifi_controller
+        .select_address(&ip)
+        .await
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+pub async fn start_pc_hotspot(state: State<'_, AppState>) -> Result<WifiServerStatus, UiError> {
+    let settings = state.settings.read().await.clone();
+    state
+        .wifi_controller
+        .start_pc_hotspot(settings.wifi_port, settings.mdns_enabled)
+        .await
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+pub async fn stop_pc_hotspot(state: State<'_, AppState>) -> Result<WifiServerStatus, UiError> {
+    state
+        .wifi_controller
+        .stop_pc_hotspot()
+        .await
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+pub async fn open_hotspot_settings() -> Result<(), UiError> {
+    launch_hotspot_settings().map_err(UiError::from)
 }
 
 #[tauri::command]

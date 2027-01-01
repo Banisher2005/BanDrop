@@ -5,13 +5,15 @@ use crate::security::token::SessionToken;
 use crate::storage::stream_writer::PartFileWriter;
 use crate::transfer::manager::{TransferExecutionHandle, TransferManager};
 use crate::transfer::state::{now_unix_ms, TransferStatus};
+use crate::wifi::hotspot::{is_pc_hotspot_interface, PcHotspotController, PcHotspotStatus};
 use crate::wifi::mdns::{MdnsAdvertiser, MDNS_SERVICE_TYPE};
 use axum::body::Body;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as AxumPath, State};
+use axum::extract::connect_info::Connected;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::serve::ListenerExt;
+use axum::serve::{IncomingStream, Listener};
 use axum::{Json, Router};
 use flate2::write::GzEncoder;
 use flate2::Compression;
@@ -19,13 +21,14 @@ use futures_util::TryStreamExt;
 use qrcode::render::svg;
 use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use tokio::net::TcpListener;
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, oneshot, Mutex, RwLock};
 use tokio_util::io::StreamReader;
 use tokio_util::sync::CancellationToken;
@@ -35,6 +38,7 @@ use tracing::{info, warn};
 const UPLOAD_PAGE_HTML: &str = include_str!("upload_page.html");
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024;
 const MAX_DIAG_LOG_BYTES: u64 = 32 * 1024;
+const NETWORK_WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
 static UPLOAD_PAGE_HTML_GZIP: OnceLock<Vec<u8>> = OnceLock::new();
 
@@ -81,6 +85,28 @@ fn append_wifi_diag(line: &str) {
     }
 }
 
+/// Classification of a detected local IPv4 interface used for Wi-Fi Drop.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum WifiNetworkKind {
+    PcHotspot,
+    PhoneHotspot,
+    Wifi,
+    Ethernet,
+    Other,
+}
+
+/// A reachable local IPv4 endpoint the user can point their iPhone QR code at.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiAddressOption {
+    pub ip: String,
+    pub interface_name: String,
+    pub label: String,
+    pub kind: WifiNetworkKind,
+    pub recommended: bool,
+}
+
 /// Snapshot of the local Wi-Fi HTTP + mDNS server state exposed to the desktop UI.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +117,9 @@ pub struct WifiServerStatus {
     pub session_token: Option<String>,
     pub lan_ip: Option<String>,
     pub wifi_ssid: Option<String>,
+    pub network_kind: Option<WifiNetworkKind>,
+    pub available_addresses: Vec<WifiAddressOption>,
+    pub hotspot: PcHotspotStatus,
     pub port: u16,
     pub mdns_service: Option<String>,
     pub firewall_hint: String,
@@ -146,23 +175,88 @@ struct TransferStatusResponse {
     error: Option<UiError>,
 }
 
-/// Manages the lifecycle of the local Axum HTTP upload server and mDNS advertiser.
+/// Peer socket address extracted from [`LocalOnlyListener`] connections.
+#[derive(Debug, Clone, Copy)]
+struct PeerAddr(SocketAddr);
+
+impl Connected<IncomingStream<'_, LocalOnlyListener>> for PeerAddr {
+    fn connect_info(stream: IncomingStream<'_, LocalOnlyListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+/// TCP listener wrapper that listens on all local adapters (`0.0.0.0:<port>`) so switches between
+/// Wi-Fi, iPhone Personal Hotspot, and Direct PC Hotspot work instantly without restarting sockets,
+/// while dropping any non-local peer at the TCP accept boundary before HTTP parsing begins.
+struct LocalOnlyListener {
+    inner: TcpListener,
+}
+
+impl Listener for LocalOnlyListener {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.inner.accept().await {
+                Ok((stream, addr)) => {
+                    if !is_local_peer(addr.ip()) {
+                        append_wifi_diag("TCP REJECT non-local peer");
+                        drop(stream);
+                        continue;
+                    }
+                    let _ = stream.set_nodelay(true);
+                    append_wifi_diag(&format!("TCP ACCEPT peer={}", addr.ip()));
+                    return (stream, addr);
+                }
+                Err(err) => {
+                    if is_transient_accept_error(&err) {
+                        continue;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.inner.local_addr()
+    }
+}
+
+fn is_transient_accept_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+    )
+}
+
+/// Manages the lifecycle of the local Axum HTTP upload server, live network watcher,
+/// mDNS advertiser, and optional Direct PC Hotspot.
 pub struct WifiServerController {
     transfer_manager: TransferManager,
     download_dir: Arc<RwLock<PathBuf>>,
     auto_convert_heic: Arc<RwLock<bool>>,
     cached_ssid: Arc<RwLock<Option<String>>>,
+    cached_hotspot: Arc<RwLock<PcHotspotStatus>>,
     ssid_refreshing: Arc<AtomicBool>,
+    hotspot: Arc<PcHotspotController>,
     status_tx: broadcast::Sender<WifiServerStatus>,
     active: Arc<Mutex<Option<ActiveWifiServer>>>,
 }
 
 struct ActiveWifiServer {
     status: Arc<RwLock<WifiServerStatus>>,
+    preferred_ip: Arc<RwLock<Option<String>>>,
+    mdns_enabled: bool,
+    port: u16,
     shutdown: CancellationToken,
     mdns: Arc<Mutex<Option<MdnsAdvertiser>>>,
     peers_state: Arc<ServerState>,
     join_handle: tokio::task::JoinHandle<()>,
+    watcher_handle: tokio::task::JoinHandle<()>,
 }
 
 impl WifiServerController {
@@ -178,71 +272,94 @@ impl WifiServerController {
             download_dir,
             auto_convert_heic,
             cached_ssid: Arc::new(RwLock::new(None)),
+            cached_hotspot: Arc::new(RwLock::new(PcHotspotStatus::default())),
             ssid_refreshing: Arc::new(AtomicBool::new(false)),
+            hotspot: Arc::new(PcHotspotController::new()),
             status_tx,
             active: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Subscribes to live [`WifiServerStatus`] updates (startup, SSID refresh, mDNS ready, stop).
+    /// Subscribes to live [`WifiServerStatus`] updates (startup, network switches, hotspot, mDNS, stop).
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<WifiServerStatus> {
         self.status_tx.subscribe()
     }
 
-    /// Asynchronously pre-warms the gzipped mobile upload page and cached Wi-Fi SSID on boot.
+    /// Asynchronously pre-warms the gzipped mobile upload page, cached Wi-Fi SSID, and hotspot capability.
     pub fn prewarm(&self) {
         let cached_ssid = self.cached_ssid.clone();
+        let cached_hotspot = self.cached_hotspot.clone();
         let ssid_refreshing = self.ssid_refreshing.clone();
+        let hotspot = self.hotspot.clone();
         let active = self.active.clone();
         let status_tx = self.status_tx.clone();
 
         let task = async move {
             let should_detect_ssid = !ssid_refreshing.swap(true, Ordering::AcqRel);
-            let detected = tokio::task::spawn_blocking(move || {
-                let _ = upload_page_gzipped();
-                if should_detect_ssid {
-                    detect_active_wifi_ssid()
-                } else {
-                    None
-                }
-            })
-            .await
-            .ok()
-            .flatten();
+            let (detected_ssid, hotspot_status) = tokio::join!(
+                async {
+                    if !should_detect_ssid {
+                        return None;
+                    }
+                    let res = tokio::task::spawn_blocking(|| {
+                        let _ = upload_page_gzipped();
+                        detect_active_wifi_ssid()
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    ssid_refreshing.store(false, Ordering::Release);
+                    res
+                },
+                hotspot.status(),
+            );
 
-            if !should_detect_ssid {
-                return;
-            }
-            ssid_refreshing.store(false, Ordering::Release);
-
-            let changed = {
+            let ssid_changed = if should_detect_ssid {
                 let mut guard = cached_ssid.write().await;
-                if *guard != detected {
-                    *guard = detected.clone();
+                if *guard != detected_ssid {
+                    *guard = detected_ssid.clone();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            let hotspot_changed = {
+                let mut guard = cached_hotspot.write().await;
+                if *guard != hotspot_status {
+                    *guard = hotspot_status.clone();
                     true
                 } else {
                     false
                 }
             };
 
-            if changed {
+            if ssid_changed || hotspot_changed {
+                let ssid_now = cached_ssid.read().await.clone();
+                let hotspot_now = cached_hotspot.read().await.clone();
                 let guard = active.lock().await;
                 if let Some(running) = guard.as_ref() {
                     let updated = {
                         let mut st = running.status.write().await;
-                        if st.wifi_ssid != detected {
-                            st.wifi_ssid = detected;
-                            Some(st.clone())
-                        } else {
-                            None
+                        let mut dirty = false;
+                        if should_detect_ssid && st.wifi_ssid != ssid_now {
+                            st.wifi_ssid = ssid_now;
+                            dirty = true;
                         }
+                        if st.hotspot != hotspot_now {
+                            st.hotspot = hotspot_now;
+                            dirty = true;
+                        }
+                        dirty.then(|| st.clone())
                     };
                     if let Some(status) = updated {
                         let _ = status_tx.send(status);
                     }
                 } else {
-                    let _ = status_tx.send(Self::build_stopped_status(detected));
+                    let _ = status_tx.send(Self::build_stopped_status(ssid_now, hotspot_now));
                 }
             }
         };
@@ -254,8 +371,8 @@ impl WifiServerController {
         }
     }
 
-    /// Starts the local LAN HTTP server immediately and brings up Wi-Fi SSID detection
-    /// and optional mDNS advertisement asynchronously in the background.
+    /// Starts the local LAN HTTP server bound across all local adapters (`0.0.0.0:<port>` with
+    /// local-peer enforcement) and launches live network-change monitoring + optional mDNS.
     pub async fn start(
         &self,
         requested_port: u16,
@@ -266,8 +383,19 @@ impl WifiServerController {
             return Ok(existing.status.read().await.clone());
         }
 
-        let lan_ip = detect_local_lan_ip()?;
-        let bind_addr = SocketAddr::new(lan_ip, requested_port);
+        let available_addresses = list_local_lan_addresses();
+        let primary = available_addresses.first().cloned().ok_or_else(|| {
+            AppError::Io("No private local Wi-Fi or LAN IPv4 address detected".to_string())
+        })?;
+        let lan_ip: IpAddr = primary
+            .ip
+            .parse()
+            .map_err(|_| AppError::Io("Invalid local LAN IPv4 address".to_string()))?;
+
+        // Bind across all local interfaces so switching to iPhone Personal Hotspot (172.20.10.x)
+        // or Direct PC Hotspot (192.168.137.1) works instantly with zero socket restart.
+        // Non-local peers are rejected immediately at the TCP accept boundary and in every route.
+        let bind_addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, requested_port));
         let listener = bind_local_listener(bind_addr).await?;
         let actual_port = listener
             .local_addr()
@@ -278,6 +406,7 @@ impl WifiServerController {
         let url = format!("http://{lan_ip}:{actual_port}/?token={}", token.expose());
         let qr_svg = generate_qr_svg(&url);
         let wifi_ssid = self.cached_ssid.read().await.clone();
+        let hotspot_status = self.cached_hotspot.read().await.clone();
 
         let status = WifiServerStatus {
             running: true,
@@ -286,13 +415,16 @@ impl WifiServerController {
             session_token: Some(token.expose().to_string()),
             lan_ip: Some(lan_ip.to_string()),
             wifi_ssid,
+            network_kind: Some(primary.kind),
+            available_addresses: available_addresses.clone(),
+            hotspot: hotspot_status,
             port: actual_port,
             mdns_service: None,
-            firewall_hint: "Ensure both devices are on the same Wi-Fi and Windows Firewall allows BanDrop on Private and Public networks."
-                .to_string(),
+            firewall_hint: firewall_hint_for_kind(primary.kind),
         };
 
         let status_arc = Arc::new(RwLock::new(status.clone()));
+        let preferred_ip = Arc::new(RwLock::new(None));
         let mdns_arc: Arc<Mutex<Option<MdnsAdvertiser>>> = Arc::new(Mutex::new(None));
 
         let state = Arc::new(ServerState {
@@ -307,18 +439,17 @@ impl WifiServerController {
         let router = build_router(state.clone());
         let shutdown = CancellationToken::new();
         let shutdown_signal = shutdown.clone();
-        reset_wifi_diag(&format!("SERVER START bind={lan_ip}:{actual_port}"));
+        reset_wifi_diag(&format!(
+            "SERVER START bind=0.0.0.0:{actual_port} primary={lan_ip} kind={:?} addrs={}",
+            primary.kind,
+            available_addresses.len()
+        ));
 
-        let tapped_listener = listener.tap_io(|stream| {
-            let _ = stream.set_nodelay(true);
-            if let Ok(peer) = stream.peer_addr() {
-                append_wifi_diag(&format!("TCP ACCEPT peer={}", peer.ip()));
-            }
-        });
+        let local_listener = LocalOnlyListener { inner: listener };
 
         let join_handle = tokio::spawn(async move {
-            let service = router.into_make_service_with_connect_info::<SocketAddr>();
-            if let Err(err) = axum::serve(tapped_listener, service)
+            let service = router.into_make_service_with_connect_info::<PeerAddr>();
+            if let Err(err) = axum::serve(local_listener, service)
                 .with_graceful_shutdown(async move {
                     shutdown_signal.cancelled().await;
                 })
@@ -329,21 +460,48 @@ impl WifiServerController {
             }
         });
 
-        info!(port = actual_port, "Wi-Fi upload server started on LAN");
+        // Background watcher: keeps QR code, IP, SSID, mDNS, and Direct PC Hotspot status in sync
+        // whenever the user switches Wi-Fi, connects to iPhone Personal Hotspot, or toggles PC Hotspot.
+        let watcher_handle = spawn_network_watcher(NetworkWatcherCtx {
+            status: status_arc.clone(),
+            preferred_ip: preferred_ip.clone(),
+            cached_ssid: self.cached_ssid.clone(),
+            cached_hotspot: self.cached_hotspot.clone(),
+            hotspot: self.hotspot.clone(),
+            mdns: mdns_arc.clone(),
+            status_tx: self.status_tx.clone(),
+            shutdown: shutdown.clone(),
+            token_value: state.token.expose().to_string(),
+            port: actual_port,
+            mdns_enabled,
+            initial_addrs: available_addresses,
+        });
+
+        info!(
+            port = actual_port,
+            kind = ?primary.kind,
+            "Wi-Fi upload server started on local interfaces"
+        );
         *guard = Some(ActiveWifiServer {
             status: status_arc.clone(),
+            preferred_ip,
+            mdns_enabled,
+            port: actual_port,
             shutdown: shutdown.clone(),
             mdns: mdns_arc.clone(),
             peers_state: state,
             join_handle,
+            watcher_handle,
         });
         drop(guard);
 
         let _ = self.status_tx.send(status.clone());
 
-        // Background task 1: refresh active Wi-Fi SSID without blocking server startup.
+        // Background task 1: refresh active Wi-Fi SSID & hotspot status without blocking startup.
         let cached_ssid_ref = self.cached_ssid.clone();
+        let cached_hotspot_ref = self.cached_hotspot.clone();
         let ssid_refreshing_ref = self.ssid_refreshing.clone();
+        let hotspot_ref = self.hotspot.clone();
         let status_ref_ssid = status_arc.clone();
         let status_tx_ssid = self.status_tx.clone();
         let shutdown_ssid = shutdown.clone();
@@ -351,30 +509,45 @@ impl WifiServerController {
             if shutdown_ssid.is_cancelled() {
                 return;
             }
-            if ssid_refreshing_ref.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            let detected = tokio::task::spawn_blocking(|| {
-                let _ = upload_page_gzipped();
-                detect_active_wifi_ssid()
-            })
-            .await
-            .ok()
-            .flatten();
-            ssid_refreshing_ref.store(false, Ordering::Release);
+            let should_detect_ssid = !ssid_refreshing_ref.swap(true, Ordering::AcqRel);
+            let (detected, hs) = tokio::join!(
+                async {
+                    if !should_detect_ssid {
+                        return None;
+                    }
+                    let res = tokio::task::spawn_blocking(|| {
+                        let _ = upload_page_gzipped();
+                        detect_active_wifi_ssid()
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    ssid_refreshing_ref.store(false, Ordering::Release);
+                    res
+                },
+                hotspot_ref.status(),
+            );
 
-            *cached_ssid_ref.write().await = detected.clone();
+            if should_detect_ssid {
+                *cached_ssid_ref.write().await = detected.clone();
+            }
+            *cached_hotspot_ref.write().await = hs.clone();
+
             if shutdown_ssid.is_cancelled() {
                 return;
             }
             let updated = {
                 let mut st = status_ref_ssid.write().await;
-                if st.wifi_ssid != detected {
+                let mut dirty = false;
+                if should_detect_ssid && st.wifi_ssid != detected {
                     st.wifi_ssid = detected;
-                    Some(st.clone())
-                } else {
-                    None
+                    dirty = true;
                 }
+                if st.hotspot != hs {
+                    st.hotspot = hs;
+                    dirty = true;
+                }
+                dirty.then(|| st.clone())
             };
             if let Some(updated_status) = updated {
                 if !shutdown_ssid.is_cancelled() {
@@ -385,51 +558,14 @@ impl WifiServerController {
 
         // Background task 2: start mDNS advertisement asynchronously if enabled.
         if mdns_enabled {
-            let mdns_ref = mdns_arc;
-            let status_ref_mdns = status_arc;
-            let status_tx_mdns = self.status_tx.clone();
-            let shutdown_mdns = shutdown;
-            tokio::spawn(async move {
-                if shutdown_mdns.is_cancelled() {
-                    return;
-                }
-                let instance = format!("BanDrop-{actual_port}");
-                let started = tokio::task::spawn_blocking(move || {
-                    MdnsAdvertiser::start(lan_ip, actual_port, &instance)
-                })
-                .await;
-
-                match started {
-                    Ok(Ok(adv)) => {
-                        let mut mdns_guard = mdns_ref.lock().await;
-                        if shutdown_mdns.is_cancelled() {
-                            drop(mdns_guard);
-                            tokio::task::spawn_blocking(move || adv.stop());
-                            return;
-                        }
-                        *mdns_guard = Some(adv);
-                        drop(mdns_guard);
-
-                        let updated = {
-                            let mut st = status_ref_mdns.write().await;
-                            st.mdns_service = Some(MDNS_SERVICE_TYPE.to_string());
-                            st.clone()
-                        };
-                        if !shutdown_mdns.is_cancelled() {
-                            let _ = status_tx_mdns.send(updated);
-                        }
-                    }
-                    Ok(Err(err)) => {
-                        warn!(
-                            error_code = %err.code(),
-                            "mDNS advertisement unavailable; continuing HTTP server"
-                        );
-                    }
-                    Err(err) => {
-                        warn!("mDNS startup task failed: {err}");
-                    }
-                }
-            });
+            spawn_mdns_refresh(
+                mdns_arc,
+                status_arc,
+                self.status_tx.clone(),
+                shutdown,
+                lan_ip,
+                actual_port,
+            );
         }
 
         Ok(status)
@@ -446,6 +582,7 @@ impl WifiServerController {
             if let Some(mdns) = mdns_opt {
                 tokio::task::spawn_blocking(move || mdns.stop());
             }
+            let _ = active.watcher_handle.await;
             let _ = active.join_handle.await;
             info!("Wi-Fi upload server stopped");
         }
@@ -465,6 +602,166 @@ impl WifiServerController {
         }
     }
 
+    /// Manually selects one of the active local IPv4 addresses for the QR code & link.
+    pub async fn select_address(&self, requested_ip: &str) -> Result<WifiServerStatus, AppError> {
+        let clean = requested_ip.trim();
+        let parsed: IpAddr = clean
+            .parse()
+            .map_err(|_| AppError::Io("Invalid IPv4 address selected".to_string()))?;
+
+        let addrs = list_local_lan_addresses();
+        let Some(chosen) = addrs.iter().find(|opt| opt.ip == clean).cloned() else {
+            return Err(AppError::Io(
+                "Selected network interface is no longer active".to_string(),
+            ));
+        };
+
+        let guard = self.active.lock().await;
+        let Some(active) = guard.as_ref() else {
+            return Err(AppError::Io("Wi-Fi Drop server is not running".to_string()));
+        };
+
+        *active.preferred_ip.write().await = Some(chosen.ip.clone());
+        let token_str = active.peers_state.token.expose().to_string();
+        let url = format!("http://{}:{}/?token={token_str}", chosen.ip, active.port);
+        let qr_svg = generate_qr_svg(&url);
+
+        let updated = {
+            let mut st = active.status.write().await;
+            st.lan_ip = Some(chosen.ip.clone());
+            st.url = Some(url);
+            st.qr_svg = qr_svg;
+            st.network_kind = Some(chosen.kind);
+            st.available_addresses = addrs;
+            st.firewall_hint = firewall_hint_for_kind(chosen.kind);
+            st.clone()
+        };
+
+        append_wifi_diag(&format!(
+            "MANUAL SELECT ip={} kind={:?}",
+            chosen.ip, chosen.kind
+        ));
+
+        if active.mdns_enabled {
+            spawn_mdns_refresh(
+                active.mdns.clone(),
+                active.status.clone(),
+                self.status_tx.clone(),
+                active.shutdown.clone(),
+                parsed,
+                active.port,
+            );
+        }
+
+        drop(guard);
+        let _ = self.status_tx.send(updated.clone());
+        Ok(updated)
+    }
+
+    /// Starts Windows' built-in Direct PC Hotspot (`192.168.137.1`), ensures the Wi-Fi server
+    /// is listening, and immediately switches the QR code to the direct hotspot IP.
+    pub async fn start_pc_hotspot(
+        &self,
+        default_port: u16,
+        mdns_enabled: bool,
+    ) -> Result<WifiServerStatus, AppError> {
+        let hs = self.hotspot.start().await?;
+        *self.cached_hotspot.write().await = hs.clone();
+
+        let is_running = self.active.lock().await.is_some();
+        if !is_running {
+            self.start(default_port, mdns_enabled).await?;
+        }
+
+        // Clear any previous manual IP override so Direct PC Hotspot (192.168.137.1) takes priority.
+        if let Some(active) = self.active.lock().await.as_ref() {
+            *active.preferred_ip.write().await = None;
+        }
+
+        Ok(self.refresh_network_now(Some(hs)).await)
+    }
+
+    /// Stops Direct PC Hotspot and immediately refreshes the active Wi-Fi Drop address back to Wi-Fi/LAN.
+    pub async fn stop_pc_hotspot(&self) -> Result<WifiServerStatus, AppError> {
+        let hs = self.hotspot.stop().await?;
+        *self.cached_hotspot.write().await = hs.clone();
+
+        if let Some(active) = self.active.lock().await.as_ref() {
+            *active.preferred_ip.write().await = None;
+        }
+
+        Ok(self.refresh_network_now(Some(hs)).await)
+    }
+
+    /// Immediately re-evaluates local interfaces, hotspot state, QR SVG, and broadcasts if changed.
+    pub async fn refresh_network_now(
+        &self,
+        known_hotspot: Option<PcHotspotStatus>,
+    ) -> WifiServerStatus {
+        let hs = match known_hotspot {
+            Some(status) => status,
+            None => self.hotspot.status().await,
+        };
+        *self.cached_hotspot.write().await = hs.clone();
+
+        let guard = self.active.lock().await;
+        let Some(active) = guard.as_ref() else {
+            drop(guard);
+            let stopped = self.stopped_status().await;
+            let _ = self.status_tx.send(stopped.clone());
+            return stopped;
+        };
+
+        let addrs = list_local_lan_addresses();
+        let preferred = active.preferred_ip.read().await.clone();
+        let chosen = pick_active_address(&addrs, preferred.as_deref());
+
+        let token_str = active.peers_state.token.expose().to_string();
+        let port = active.port;
+        let mut ip_changed_to: Option<IpAddr> = None;
+
+        let updated = {
+            let mut st = active.status.write().await;
+            let old_ip = st.lan_ip.clone();
+            st.available_addresses = addrs;
+            st.hotspot = hs;
+
+            if let Some(opt) = chosen {
+                if old_ip.as_deref() != Some(opt.ip.as_str()) {
+                    let url = format!("http://{}:{port}/?token={token_str}", opt.ip);
+                    st.qr_svg = generate_qr_svg(&url);
+                    st.url = Some(url);
+                    st.lan_ip = Some(opt.ip.clone());
+                    st.network_kind = Some(opt.kind);
+                    st.firewall_hint = firewall_hint_for_kind(opt.kind);
+                    append_wifi_diag(&format!("NET REFRESH ip={} kind={:?}", opt.ip, opt.kind));
+                    ip_changed_to = opt.ip.parse().ok();
+                } else {
+                    st.network_kind = Some(opt.kind);
+                    st.firewall_hint = firewall_hint_for_kind(opt.kind);
+                }
+            }
+            st.clone()
+        };
+
+        if let Some(new_ip) = ip_changed_to {
+            if active.mdns_enabled {
+                spawn_mdns_refresh(
+                    active.mdns.clone(),
+                    active.status.clone(),
+                    self.status_tx.clone(),
+                    active.shutdown.clone(),
+                    new_ip,
+                    port,
+                );
+            }
+        }
+
+        drop(guard);
+        let _ = self.status_tx.send(updated.clone());
+        updated
+    }
+
     pub async fn list_peers(&self) -> Vec<WifiPeer> {
         let guard = self.active.lock().await;
         let Some(active) = guard.as_ref() else {
@@ -478,10 +775,14 @@ impl WifiServerController {
 
     async fn stopped_status(&self) -> WifiServerStatus {
         let ssid = self.cached_ssid.read().await.clone();
-        Self::build_stopped_status(ssid)
+        let hotspot = self.cached_hotspot.read().await.clone();
+        Self::build_stopped_status(ssid, hotspot)
     }
 
-    fn build_stopped_status(wifi_ssid: Option<String>) -> WifiServerStatus {
+    fn build_stopped_status(
+        wifi_ssid: Option<String>,
+        hotspot: PcHotspotStatus,
+    ) -> WifiServerStatus {
         WifiServerStatus {
             running: false,
             url: None,
@@ -489,10 +790,250 @@ impl WifiServerController {
             session_token: None,
             lan_ip: None,
             wifi_ssid,
+            network_kind: None,
+            available_addresses: list_local_lan_addresses(),
+            hotspot,
             port: 0,
             mdns_service: None,
             firewall_hint: "Start the Wi-Fi receiver to generate a local URL and QR code."
                 .to_string(),
+        }
+    }
+}
+
+struct NetworkWatcherCtx {
+    status: Arc<RwLock<WifiServerStatus>>,
+    preferred_ip: Arc<RwLock<Option<String>>>,
+    cached_ssid: Arc<RwLock<Option<String>>>,
+    cached_hotspot: Arc<RwLock<PcHotspotStatus>>,
+    hotspot: Arc<PcHotspotController>,
+    mdns: Arc<Mutex<Option<MdnsAdvertiser>>>,
+    status_tx: broadcast::Sender<WifiServerStatus>,
+    shutdown: CancellationToken,
+    token_value: String,
+    port: u16,
+    mdns_enabled: bool,
+    initial_addrs: Vec<WifiAddressOption>,
+}
+
+fn spawn_network_watcher(ctx: NetworkWatcherCtx) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last_ip_sig: Vec<String> = ctx.initial_addrs.iter().map(|a| a.ip.clone()).collect();
+        let mut had_pc_hotspot = ctx
+            .initial_addrs
+            .iter()
+            .any(|a| a.kind == WifiNetworkKind::PcHotspot);
+        let mut had_phone_hotspot = ctx
+            .initial_addrs
+            .iter()
+            .any(|a| a.kind == WifiNetworkKind::PhoneHotspot);
+
+        loop {
+            tokio::select! {
+                _ = ctx.shutdown.cancelled() => break,
+                _ = tokio::time::sleep(NETWORK_WATCH_INTERVAL) => {}
+            }
+
+            if ctx.shutdown.is_cancelled() {
+                break;
+            }
+
+            let addrs = list_local_lan_addresses();
+            let ip_sig: Vec<String> = addrs.iter().map(|a| a.ip.clone()).collect();
+            let has_pc_hotspot = addrs.iter().any(|a| a.kind == WifiNetworkKind::PcHotspot);
+            let has_phone_hotspot = addrs
+                .iter()
+                .any(|a| a.kind == WifiNetworkKind::PhoneHotspot);
+
+            // Auto-promote newly activated Direct PC Hotspot or iPhone Personal Hotspot so
+            // switching networks immediately refreshes the QR without user clicks.
+            if (has_pc_hotspot && !had_pc_hotspot) || (has_phone_hotspot && !had_phone_hotspot) {
+                *ctx.preferred_ip.write().await = None;
+            }
+
+            let interfaces_changed = ip_sig != last_ip_sig;
+            let detected_ssid = if interfaces_changed {
+                let ssid = tokio::task::spawn_blocking(detect_active_wifi_ssid)
+                    .await
+                    .ok()
+                    .flatten();
+                *ctx.cached_ssid.write().await = ssid.clone();
+                Some(ssid)
+            } else {
+                None
+            };
+
+            let hotspot_now = ctx.hotspot.status().await;
+            *ctx.cached_hotspot.write().await = hotspot_now.clone();
+
+            let preferred = ctx.preferred_ip.read().await.clone();
+            let chosen = pick_active_address(&addrs, preferred.as_deref());
+            if preferred.is_some()
+                && chosen
+                    .as_ref()
+                    .is_none_or(|opt| Some(opt.ip.as_str()) != preferred.as_deref())
+            {
+                *ctx.preferred_ip.write().await = None;
+            }
+
+            let mut ip_changed_to: Option<IpAddr> = None;
+            let updated_status = {
+                let mut st = ctx.status.write().await;
+                let mut dirty = false;
+
+                if st.available_addresses != addrs {
+                    st.available_addresses = addrs.clone();
+                    dirty = true;
+                }
+                if st.hotspot != hotspot_now {
+                    st.hotspot = hotspot_now;
+                    dirty = true;
+                }
+                if let Some(new_ssid) = detected_ssid {
+                    if st.wifi_ssid != new_ssid {
+                        st.wifi_ssid = new_ssid;
+                        dirty = true;
+                    }
+                }
+
+                if let Some(opt) = chosen {
+                    if st.lan_ip.as_deref() != Some(opt.ip.as_str()) {
+                        let url =
+                            format!("http://{}:{}/?token={}", opt.ip, ctx.port, ctx.token_value);
+                        st.qr_svg = generate_qr_svg(&url);
+                        st.url = Some(url);
+                        st.lan_ip = Some(opt.ip.clone());
+                        st.network_kind = Some(opt.kind);
+                        st.firewall_hint = firewall_hint_for_kind(opt.kind);
+                        append_wifi_diag(&format!("NET SWITCH ip={} kind={:?}", opt.ip, opt.kind));
+                        ip_changed_to = opt.ip.parse().ok();
+                        dirty = true;
+                    } else if st.network_kind != Some(opt.kind) {
+                        st.network_kind = Some(opt.kind);
+                        st.firewall_hint = firewall_hint_for_kind(opt.kind);
+                        dirty = true;
+                    }
+                }
+
+                dirty.then(|| st.clone())
+            };
+
+            last_ip_sig = ip_sig;
+            had_pc_hotspot = has_pc_hotspot;
+            had_phone_hotspot = has_phone_hotspot;
+
+            if let Some(new_ip) = ip_changed_to {
+                if ctx.mdns_enabled && !ctx.shutdown.is_cancelled() {
+                    spawn_mdns_refresh(
+                        ctx.mdns.clone(),
+                        ctx.status.clone(),
+                        ctx.status_tx.clone(),
+                        ctx.shutdown.clone(),
+                        new_ip,
+                        ctx.port,
+                    );
+                }
+            }
+
+            if let Some(st) = updated_status {
+                if !ctx.shutdown.is_cancelled() {
+                    let _ = ctx.status_tx.send(st);
+                }
+            }
+        }
+    })
+}
+
+fn spawn_mdns_refresh(
+    mdns_ref: Arc<Mutex<Option<MdnsAdvertiser>>>,
+    status_ref: Arc<RwLock<WifiServerStatus>>,
+    status_tx: broadcast::Sender<WifiServerStatus>,
+    shutdown: CancellationToken,
+    lan_ip: IpAddr,
+    actual_port: u16,
+) {
+    tokio::spawn(async move {
+        if shutdown.is_cancelled() {
+            return;
+        }
+        let prev = mdns_ref.lock().await.take();
+        if let Some(old_adv) = prev {
+            let _ = tokio::task::spawn_blocking(move || old_adv.stop()).await;
+        }
+        if shutdown.is_cancelled() {
+            return;
+        }
+
+        let instance = format!("BanDrop-{actual_port}");
+        let started = tokio::task::spawn_blocking(move || {
+            MdnsAdvertiser::start(lan_ip, actual_port, &instance)
+        })
+        .await;
+
+        match started {
+            Ok(Ok(adv)) => {
+                let mut mdns_guard = mdns_ref.lock().await;
+                if shutdown.is_cancelled() {
+                    drop(mdns_guard);
+                    tokio::task::spawn_blocking(move || adv.stop());
+                    return;
+                }
+                *mdns_guard = Some(adv);
+                drop(mdns_guard);
+
+                let updated = {
+                    let mut st = status_ref.write().await;
+                    if st.mdns_service.as_deref() != Some(MDNS_SERVICE_TYPE) {
+                        st.mdns_service = Some(MDNS_SERVICE_TYPE.to_string());
+                        Some(st.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(st) = updated {
+                    if !shutdown.is_cancelled() {
+                        let _ = status_tx.send(st);
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                warn!(
+                    error_code = %err.code(),
+                    "mDNS advertisement unavailable; continuing HTTP server"
+                );
+            }
+            Err(err) => {
+                warn!("mDNS startup task failed: {err}");
+            }
+        }
+    });
+}
+
+fn pick_active_address(
+    addrs: &[WifiAddressOption],
+    preferred_ip: Option<&str>,
+) -> Option<WifiAddressOption> {
+    if let Some(pref) = preferred_ip {
+        if let Some(found) = addrs.iter().find(|opt| opt.ip == pref) {
+            return Some(found.clone());
+        }
+    }
+    addrs.first().cloned()
+}
+
+fn firewall_hint_for_kind(kind: WifiNetworkKind) -> String {
+    match kind {
+        WifiNetworkKind::PcHotspot => {
+            "Direct PC Hotspot bypasses your router completely. Join the PC Wi-Fi on your iPhone first, then scan the BanDrop QR code."
+                .to_string()
+        }
+        WifiNetworkKind::PhoneHotspot => {
+            "Connected over iPhone Personal Hotspot — router client isolation is bypassed. Scan the QR code directly from your iPhone."
+                .to_string()
+        }
+        _ => {
+            "Ensure both devices are on the same Wi-Fi and Windows Firewall allows BanDrop. If your router isolates devices, use Direct PC Hotspot or iPhone Personal Hotspot."
+                .to_string()
         }
     }
 }
@@ -507,14 +1048,23 @@ async fn bind_local_listener(addr: SocketAddr) -> Result<TcpListener, AppError> 
     })
 }
 
-/// Detects the primary private IPv4 LAN address for local-only binding,
-/// preferring real physical Wi-Fi / Ethernet adapters over virtual/VPN/link-local interfaces.
-pub fn detect_local_lan_ip() -> Result<IpAddr, AppError> {
+/// Lists all usable local private IPv4 interfaces ranked by direct phone-to-PC reachability.
+#[must_use]
+pub fn list_local_lan_addresses() -> Vec<WifiAddressOption> {
     let default_ip = local_ip_address::local_ip().ok();
     let ifaces = local_ip_address::list_afinet_netifas().unwrap_or_default();
-    select_best_lan_ip(default_ip, &ifaces).ok_or_else(|| {
-        AppError::Io("No private local Wi-Fi or LAN IPv4 address detected".to_string())
-    })
+    rank_lan_addresses(default_ip, &ifaces)
+}
+
+/// Detects the primary private IPv4 LAN address for local-only transfer URLs,
+/// preferring Direct PC Hotspot, iPhone Personal Hotspot, and real physical Wi-Fi / Ethernet.
+pub fn detect_local_lan_ip() -> Result<IpAddr, AppError> {
+    list_local_lan_addresses()
+        .first()
+        .and_then(|opt| opt.ip.parse().ok())
+        .ok_or_else(|| {
+            AppError::Io("No private local Wi-Fi or LAN IPv4 address detected".to_string())
+        })
 }
 
 fn is_virtual_interface_name(name: &str) -> bool {
@@ -545,18 +1095,42 @@ fn is_virtual_interface_name(name: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-fn is_preferred_physical_name(name: &str) -> bool {
+fn is_wifi_interface_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("wi-fi")
         || lower.contains("wifi")
         || lower.contains("wlan")
         || lower.contains("wireless")
-        || lower.contains("ethernet")
 }
 
-/// Pure interface-ranking helper selecting the most reachable private LAN IPv4 address.
-fn select_best_lan_ip(default_ip: Option<IpAddr>, ifaces: &[(String, IpAddr)]) -> Option<IpAddr> {
-    let mut best: Option<(i32, IpAddr)> = None;
+fn is_ethernet_interface_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("ethernet") && !lower.contains("vethernet")
+}
+
+fn is_iphone_hotspot_ip(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    // Apple iOS Personal Hotspot (Wi-Fi & USB Tethering) always uses 172.20.10.0/28.
+    octets[0] == 172 && octets[1] == 20 && octets[2] == 10
+}
+
+fn is_apple_usb_ethernet(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("apple") && (lower.contains("ethernet") || lower.contains("mobile"))
+}
+
+/// Pure interface-ranking helper classifying and ordering all reachable local IPv4 addresses.
+fn rank_lan_addresses(
+    default_ip: Option<IpAddr>,
+    ifaces: &[(String, IpAddr)],
+) -> Vec<WifiAddressOption> {
+    struct Candidate {
+        score: i32,
+        is_virtual_fallback: bool,
+        option: WifiAddressOption,
+    }
+
+    let mut by_ip: HashMap<Ipv4Addr, Candidate> = HashMap::new();
 
     for (name, ip) in ifaces {
         let IpAddr::V4(v4) = *ip else {
@@ -566,53 +1140,160 @@ fn select_best_lan_ip(default_ip: Option<IpAddr>, ifaces: &[(String, IpAddr)]) -
             continue;
         }
 
-        let is_virt = is_virtual_interface_name(name);
-        let is_phys = !is_virt && is_preferred_physical_name(name);
         let is_default = default_ip == Some(IpAddr::V4(v4));
 
-        let score = if v4.is_private() {
-            let mut s = if is_phys {
-                80
+        // 1. Windows Direct PC Hotspot (Microsoft Wi-Fi Direct Virtual Adapter -> 192.168.137.1)
+        let candidate = if is_pc_hotspot_interface(name, v4) {
+            Candidate {
+                score: 150,
+                is_virtual_fallback: false,
+                option: WifiAddressOption {
+                    ip: v4.to_string(),
+                    interface_name: name.clone(),
+                    label: "Direct PC Hotspot".to_string(),
+                    kind: WifiNetworkKind::PcHotspot,
+                    recommended: false,
+                },
+            }
+        } else if is_iphone_hotspot_ip(v4) {
+            // 2. iPhone Personal Hotspot (Wi-Fi or USB Tethering)
+            let is_usb = is_apple_usb_ethernet(name) || name.to_ascii_lowercase().contains("usb");
+            Candidate {
+                score: if is_usb { 145 } else { 140 },
+                is_virtual_fallback: false,
+                option: WifiAddressOption {
+                    ip: v4.to_string(),
+                    interface_name: name.clone(),
+                    label: if is_usb {
+                        "iPhone USB Hotspot".to_string()
+                    } else {
+                        "iPhone Hotspot".to_string()
+                    },
+                    kind: WifiNetworkKind::PhoneHotspot,
+                    recommended: false,
+                },
+            }
+        } else if v4.is_private() {
+            let is_virt = is_virtual_interface_name(name);
+            let is_wifi = !is_virt && is_wifi_interface_name(name);
+            let is_eth = !is_virt && is_ethernet_interface_name(name);
+
+            let (kind, label, base_score) = if is_wifi {
+                (WifiNetworkKind::Wifi, "Wi-Fi".to_string(), 90)
+            } else if is_eth {
+                (WifiNetworkKind::Ethernet, "Ethernet".to_string(), 85)
             } else if !is_virt {
-                60
+                let clean = name.trim();
+                let lbl = if clean.is_empty() {
+                    "Local Network".to_string()
+                } else {
+                    clean.chars().take(28).collect()
+                };
+                (WifiNetworkKind::Other, lbl, 60)
             } else {
-                15
+                (WifiNetworkKind::Other, "Virtual Network".to_string(), 15)
             };
+
+            let mut score = base_score;
             if is_default && !is_virt {
-                s += 30;
+                score += 25;
             } else if is_default {
-                s += 5;
+                score += 5;
             }
-            // Typical home/office Wi-Fi routers use 192.168.x.x or 10.x.x.x;
-            // 172.16-31.x.x is frequently used by WSL/Docker bridges.
             if v4.octets()[0] == 192 && v4.octets()[1] == 168 {
-                s += 6;
+                score += 6;
             } else if v4.octets()[0] == 10 {
-                s += 4;
+                score += 4;
             }
-            s
-        } else if v4.is_link_local() && !is_virt {
-            5
+
+            Candidate {
+                score,
+                is_virtual_fallback: is_virt,
+                option: WifiAddressOption {
+                    ip: v4.to_string(),
+                    interface_name: name.clone(),
+                    label,
+                    kind,
+                    recommended: false,
+                },
+            }
+        } else if v4.is_link_local() && !is_virtual_interface_name(name) {
+            Candidate {
+                score: 5,
+                is_virtual_fallback: true,
+                option: WifiAddressOption {
+                    ip: v4.to_string(),
+                    interface_name: name.clone(),
+                    label: "Link-Local".to_string(),
+                    kind: WifiNetworkKind::Other,
+                    recommended: false,
+                },
+            }
         } else {
             continue;
         };
 
-        if best.is_none_or(|(best_score, _)| score > best_score) {
-            best = Some((score, IpAddr::V4(v4)));
+        let replace = by_ip
+            .get(&v4)
+            .is_none_or(|existing| candidate.score > existing.score);
+        if replace {
+            by_ip.insert(v4, candidate);
         }
     }
 
-    if let Some((_, ip)) = best {
-        return Some(ip);
+    let has_non_virtual = by_ip.values().any(|c| !c.is_virtual_fallback);
+    let mut ranked: Vec<Candidate> = by_ip
+        .into_values()
+        .filter(|c| !has_non_virtual || !c.is_virtual_fallback)
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.option.ip.cmp(&b.option.ip))
+    });
+
+    if ranked.is_empty() {
+        if let Some(IpAddr::V4(v4)) = default_ip {
+            if v4.is_private() || v4.is_link_local() {
+                let kind = if is_iphone_hotspot_ip(v4) {
+                    WifiNetworkKind::PhoneHotspot
+                } else {
+                    WifiNetworkKind::Other
+                };
+                return vec![WifiAddressOption {
+                    ip: v4.to_string(),
+                    interface_name: "Default".to_string(),
+                    label: if kind == WifiNetworkKind::PhoneHotspot {
+                        "iPhone Hotspot".to_string()
+                    } else {
+                        "Local Network".to_string()
+                    },
+                    kind,
+                    recommended: true,
+                }];
+            }
+        }
+        return Vec::new();
     }
 
-    if let Some(IpAddr::V4(v4)) = default_ip {
-        if v4.is_private() || v4.is_link_local() {
-            return Some(IpAddr::V4(v4));
+    // Deduplicate display labels if needed while preserving order.
+    let mut seen_ips = HashSet::new();
+    let mut out = Vec::with_capacity(ranked.len());
+    for (idx, mut c) in ranked.into_iter().enumerate() {
+        if seen_ips.insert(c.option.ip.clone()) {
+            c.option.recommended = idx == 0;
+            out.push(c.option);
         }
     }
+    out
+}
 
-    None
+#[cfg(test)]
+fn select_best_lan_ip(default_ip: Option<IpAddr>, ifaces: &[(String, IpAddr)]) -> Option<IpAddr> {
+    rank_lan_addresses(default_ip, ifaces)
+        .first()
+        .and_then(|opt| opt.ip.parse().ok())
 }
 
 #[cfg(target_os = "windows")]
@@ -698,8 +1379,8 @@ async fn handle_no_content() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-async fn handle_health(peer: Option<Extension<ConnectInfo<SocketAddr>>>) -> Response {
-    if let Some(Extension(ConnectInfo(addr))) = peer {
+async fn handle_health(peer: Option<Extension<ConnectInfo<PeerAddr>>>) -> Response {
+    if let Some(Extension(ConnectInfo(PeerAddr(addr)))) = peer {
         if !is_local_peer(addr.ip()) {
             return (StatusCode::FORBIDDEN, "Local network access only").into_response();
         }
@@ -708,12 +1389,18 @@ async fn handle_health(peer: Option<Extension<ConnectInfo<SocketAddr>>>) -> Resp
     Json(serde_json::json!({ "ok": true, "server": "BanDrop" })).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct IndexQuery {
+    token: Option<String>,
+}
+
 async fn handle_index(
     State(state): State<Arc<ServerState>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Option<Extension<ConnectInfo<PeerAddr>>>,
+    Query(query): Query<IndexQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let peer_ip = peer.map(|Extension(ConnectInfo(addr))| addr.ip());
+    let peer_ip = peer.map(|Extension(ConnectInfo(PeerAddr(addr)))| addr.ip());
     if let Some(ip) = peer_ip {
         if !is_local_peer(ip) {
             append_wifi_diag(&format!("GET / peer={ip} -> 403"));
@@ -721,6 +1408,12 @@ async fn handle_index(
         }
         record_peer(&state, ip, "iPhone (Safari)").await;
     }
+
+    let token_verified = query
+        .token
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|candidate| state.token.verify(candidate));
 
     let accepts_gzip = headers
         .get(header::ACCEPT_ENCODING)
@@ -730,7 +1423,10 @@ async fn handle_index(
     let mut response = if accepts_gzip && !upload_page_gzipped().is_empty() {
         let gz = upload_page_gzipped();
         if let Some(ip) = peer_ip {
-            append_wifi_diag(&format!("GET / peer={ip} -> 200 gzip bytes={}", gz.len()));
+            append_wifi_diag(&format!(
+                "GET / peer={ip} -> 200 gzip bytes={} qr_ok={token_verified}",
+                gz.len()
+            ));
         }
         let mut resp = Response::new(Body::from(gz));
         resp.headers_mut()
@@ -739,7 +1435,7 @@ async fn handle_index(
     } else {
         if let Some(ip) = peer_ip {
             append_wifi_diag(&format!(
-                "GET / peer={ip} -> 200 plain bytes={}",
+                "GET / peer={ip} -> 200 plain bytes={} qr_ok={token_verified}",
                 UPLOAD_PAGE_HTML.len()
             ));
         }
@@ -760,16 +1456,21 @@ async fn handle_index(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    h.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    if token_verified {
+        h.insert(
+            header::SET_COOKIE,
+            HeaderValue::from_static("bandrop_qr_ok=1; Path=/; Max-Age=30; SameSite=Strict"),
+        );
+    }
     response
 }
 
 async fn handle_ping(
     State(state): State<Arc<ServerState>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Option<Extension<ConnectInfo<PeerAddr>>>,
     headers: HeaderMap,
 ) -> Response {
-    let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let peer_addr = peer.map(|Extension(ConnectInfo(PeerAddr(addr)))| addr);
     if let Err(resp) = authorize_request(&state, peer_addr, &headers) {
         if let Some(addr) = peer_addr {
             append_wifi_diag(&format!("GET /api/v1/ping peer={} -> 401", addr.ip()));
@@ -785,11 +1486,11 @@ async fn handle_ping(
 
 async fn handle_transfer_request(
     State(state): State<Arc<ServerState>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Option<Extension<ConnectInfo<PeerAddr>>>,
     headers: HeaderMap,
     Json(body): Json<TransferRequestBody>,
 ) -> Response {
-    let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let peer_addr = peer.map(|Extension(ConnectInfo(PeerAddr(addr)))| addr);
     if let Err(resp) = authorize_request(&state, peer_addr, &headers) {
         return resp;
     }
@@ -846,11 +1547,11 @@ async fn handle_transfer_request(
 
 async fn handle_transfer_status(
     State(state): State<Arc<ServerState>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Option<Extension<ConnectInfo<PeerAddr>>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
 ) -> Response {
-    let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let peer_addr = peer.map(|Extension(ConnectInfo(PeerAddr(addr)))| addr);
     if let Err(resp) = authorize_request(&state, peer_addr, &headers) {
         return resp;
     }
@@ -875,12 +1576,12 @@ async fn handle_transfer_status(
 
 async fn handle_transfer_upload(
     State(state): State<Arc<ServerState>>,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Option<Extension<ConnectInfo<PeerAddr>>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
     body: Body,
 ) -> Response {
-    let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let peer_addr = peer.map(|Extension(ConnectInfo(PeerAddr(addr)))| addr);
     if let Err(resp) = authorize_request(&state, peer_addr, &headers) {
         return resp;
     }
@@ -1240,13 +1941,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serves_gzip_or_plain_index_and_favicon_no_content() {
         let dir = tempfile::tempdir().unwrap();
-        let (state, _token) = test_state(dir.path());
+        let (state, token) = test_state(dir.path());
         let app = build_router(state);
 
-        // Gzip response when client accepts gzip
+        // Gzip response with valid QR token sets bandrop_qr_ok=1 and keeps connection alive
         let gz_req = Request::builder()
             .method("GET")
-            .uri("/")
+            .uri(format!("/?token={token}"))
             .header(header::ACCEPT_ENCODING, "gzip, deflate")
             .body(Body::empty())
             .unwrap();
@@ -1259,9 +1960,25 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("gzip")
         );
+        assert!(gz_res.headers().get(header::CONNECTION).is_none());
+        assert!(gz_res
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|c| c.starts_with("bandrop_qr_ok=1")));
         let gz_bytes = gz_res.into_body().collect().await.unwrap().to_bytes();
         assert!(!gz_bytes.is_empty());
         assert!(gz_bytes.len() < UPLOAD_PAGE_HTML.len() / 2);
+
+        // Invalid token must not set bandrop_qr_ok cookie
+        let bad_req = Request::builder()
+            .method("GET")
+            .uri("/?token=invalid")
+            .body(Body::empty())
+            .unwrap();
+        let bad_res = app.clone().oneshot(bad_req).await.unwrap();
+        assert_eq!(bad_res.status(), StatusCode::OK);
+        assert!(bad_res.headers().get(header::SET_COOKIE).is_none());
 
         // Plain HTML fallback when Accept-Encoding is omitted
         let plain_req = Request::builder()
@@ -1306,6 +2023,54 @@ mod tests {
 
         assert_eq!(select_best_lan_ip(Some(wsl_ip), &ifaces), Some(wifi_ip));
         assert_eq!(select_best_lan_ip(Some(link_local), &ifaces), Some(wifi_ip));
+        let ranked = rank_lan_addresses(Some(wifi_ip), &ifaces);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].kind, WifiNetworkKind::Wifi);
+    }
+
+    #[test]
+    fn prioritizes_direct_pc_hotspot_and_iphone_hotspot_over_router_wifi() {
+        let wifi_ip: IpAddr = "192.168.29.57".parse().unwrap();
+        let pc_hotspot_ip: IpAddr = "192.168.137.1".parse().unwrap();
+        let iphone_hotspot_ip: IpAddr = "172.20.10.3".parse().unwrap();
+
+        // Direct PC Hotspot takes top priority while Wi-Fi remains selectable
+        let with_pc_hotspot = vec![
+            ("Wi-Fi".to_string(), wifi_ip),
+            ("Local Area Connection* 10".to_string(), pc_hotspot_ip),
+        ];
+        let ranked = rank_lan_addresses(Some(wifi_ip), &with_pc_hotspot);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].ip, "192.168.137.1");
+        assert_eq!(ranked[0].kind, WifiNetworkKind::PcHotspot);
+        assert!(ranked[0].recommended);
+        assert_eq!(ranked[1].ip, "192.168.29.57");
+        assert_eq!(ranked[1].kind, WifiNetworkKind::Wifi);
+
+        // iPhone Personal Hotspot (Wi-Fi or USB) is recognized and prioritized
+        let with_iphone_hotspot = vec![
+            ("Wi-Fi".to_string(), iphone_hotspot_ip),
+            (
+                "vEthernet (WSL)".to_string(),
+                "172.24.16.1".parse().unwrap(),
+            ),
+        ];
+        let ranked_phone = rank_lan_addresses(Some(iphone_hotspot_ip), &with_iphone_hotspot);
+        assert_eq!(ranked_phone.len(), 1);
+        assert_eq!(ranked_phone[0].ip, "172.20.10.3");
+        assert_eq!(ranked_phone[0].kind, WifiNetworkKind::PhoneHotspot);
+        assert_eq!(ranked_phone[0].label, "iPhone Hotspot");
+    }
+
+    #[test]
+    fn local_peer_guard_allows_private_subnets_and_rejects_public_ips() {
+        assert!(is_local_peer("192.168.29.55".parse().unwrap()));
+        assert!(is_local_peer("192.168.137.42".parse().unwrap()));
+        assert!(is_local_peer("172.20.10.1".parse().unwrap()));
+        assert!(is_local_peer("10.0.0.2".parse().unwrap()));
+        assert!(is_local_peer("127.0.0.1".parse().unwrap()));
+        assert!(!is_local_peer("8.8.8.8".parse().unwrap()));
+        assert!(!is_local_peer("1.1.1.1".parse().unwrap()));
     }
 
     #[test]
@@ -1344,6 +2109,7 @@ mod tests {
             assert!(started.running);
             assert!(started.port > 0);
             assert_eq!(started.wifi_ssid.as_deref(), Some("Office_5G"));
+            assert!(!started.available_addresses.is_empty());
 
             let event_started = rx.recv().await.unwrap();
             assert!(event_started.running);

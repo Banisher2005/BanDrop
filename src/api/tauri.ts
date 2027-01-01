@@ -84,6 +84,11 @@ export const api = {
     invoke<WifiServerStatus>("start_wifi_server", { port }),
   stopWifiServer: () => invoke<WifiServerStatus>("stop_wifi_server"),
   getWifiStatus: () => invoke<WifiServerStatus>("get_wifi_status"),
+  selectWifiAddress: (ip: string) =>
+    invoke<WifiServerStatus>("select_wifi_address", { ip }),
+  startPcHotspot: () => invoke<WifiServerStatus>("start_pc_hotspot"),
+  stopPcHotspot: () => invoke<WifiServerStatus>("stop_pc_hotspot"),
+  openHotspotSettings: () => invoke<void>("open_hotspot_settings"),
   respondWifiTransfer: (transferId: string, accept: boolean) =>
     invoke<TransferRecord>("respond_wifi_transfer", { transferId, accept }),
 

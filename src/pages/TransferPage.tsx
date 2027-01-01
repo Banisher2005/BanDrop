@@ -77,6 +77,7 @@ interface TransferPageProps {
   onRefreshDevices: () => void;
   onPairUsb: (deviceId: string) => Promise<void>;
   onToggleWifi: () => void;
+  onWifiStatusChange: (next: WifiServerStatus) => void;
   onToggleAutoConvertHeic: () => void;
   onChangeDownloadDir: () => void;
   onOpenDownloadDir: () => void;
@@ -120,6 +121,7 @@ export function TransferPage({
   onRefreshDevices,
   onPairUsb,
   onToggleWifi,
+  onWifiStatusChange,
   onToggleAutoConvertHeic,
   onChangeDownloadDir,
   onOpenDownloadDir,
@@ -851,6 +853,7 @@ export function TransferPage({
             wifiDevices={wifiDevices}
             toggling={togglingWifi}
             onToggleWifi={onToggleWifi}
+            onWifiStatusChange={onWifiStatusChange}
             onCopied={onNotify}
           />
         </div>
@@ -952,6 +955,7 @@ export function TransferPage({
               wifiDevices={wifiDevices}
               toggling={togglingWifi}
               onToggleWifi={onToggleWifi}
+              onWifiStatusChange={onWifiStatusChange}
               onCopied={onNotify}
             />
           ) : (

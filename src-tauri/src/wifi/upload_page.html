@@ -827,10 +827,13 @@
           return false;
         }
         setConnectionState("checking", "Connecting…");
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
         try {
           const res = await fetch("/api/v1/ping", {
             method: "GET",
-            headers: { "X-PhoneBridge-Token": clean }
+            headers: { "X-PhoneBridge-Token": clean },
+            signal: controller ? controller.signal : undefined
           });
           if (res.ok) {
             setConnectionState("connected", "Connected to PC");
@@ -851,6 +854,8 @@
           setConnectionState("error", "PC unreachable");
           showAlert("Could not reach BanDrop on your PC. Confirm both devices are on the same local Wi-Fi.");
           return false;
+        } finally {
+          if (timer) clearTimeout(timer);
         }
       }
 
@@ -1087,11 +1092,20 @@
       // Initialize token handling on page load
       const params = new URLSearchParams(window.location.search);
       const urlToken = (params.get("token") || "").trim();
+      const serverVerifiedQr = document.cookie.split(";").some((c) => c.trim() === "bandrop_qr_ok=1");
+      if (serverVerifiedQr) {
+        document.cookie = "bandrop_qr_ok=; Path=/; Max-Age=0; SameSite=Strict";
+      }
       if (urlToken) {
         tokenInput.value = urlToken;
         manualTokenDetails.open = false;
         window.history.replaceState({}, document.title, window.location.pathname);
-        void pingServer(urlToken);
+        if (serverVerifiedQr) {
+          setConnectionState("connected", "Connected to PC");
+          showAlert("");
+        } else {
+          void pingServer(urlToken);
+        }
       } else {
         manualTokenDetails.open = true;
         setConnectionState("needed", "Token needed");

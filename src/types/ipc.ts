@@ -54,6 +54,32 @@ export interface PreviewResult {
   format: string;
 }
 
+export type WifiNetworkKind =
+  | "pcHotspot"
+  | "phoneHotspot"
+  | "wifi"
+  | "ethernet"
+  | "other";
+
+export interface WifiAddressOption {
+  ip: string;
+  interfaceName: string;
+  label: string;
+  kind: WifiNetworkKind;
+  recommended: boolean;
+}
+
+export interface PcHotspotStatus {
+  supported: boolean;
+  active: boolean;
+  ssid?: string | null;
+  passphrase?: string | null;
+  wifiQrSvg?: string | null;
+  clientCount: number;
+  ip?: string | null;
+  startedByApp: boolean;
+}
+
 export interface WifiServerStatus {
   running: boolean;
   url?: string | null;
@@ -61,6 +87,9 @@ export interface WifiServerStatus {
   sessionToken?: string | null;
   lanIp?: string | null;
   wifiSsid?: string | null;
+  networkKind?: WifiNetworkKind | null;
+  availableAddresses: WifiAddressOption[];
+  hotspot: PcHotspotStatus;
   port: number;
   mdnsService?: string | null;
   firewallHint: string;

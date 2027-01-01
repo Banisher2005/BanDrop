@@ -21,6 +21,13 @@ import type {
 const DEFAULT_WIFI_STATUS: WifiServerStatus = {
   running: false,
   port: 0,
+  availableAddresses: [],
+  hotspot: {
+    supported: false,
+    active: false,
+    clientCount: 0,
+    startedByApp: false,
+  },
   firewallHint: "Start Wi-Fi Drop to generate a local link and QR code.",
 };
 
@@ -488,6 +495,7 @@ export default function App() {
                 onRefreshDevices={() => void handleRefreshDevices()}
                 onPairUsb={handlePairUsb}
                 onToggleWifi={() => void handleToggleWifi()}
+                onWifiStatusChange={(next) => setWifiStatus(next)}
                 onToggleAutoConvertHeic={() => void handleToggleAutoConvertHeic()}
                 onChangeDownloadDir={() => void handleChangeDownloadDir()}
                 onOpenDownloadDir={() => void handleRevealPath(settings.downloadDir)}

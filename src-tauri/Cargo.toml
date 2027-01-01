@@ -1,6 +1,6 @@
 [package]
 name = "phonebridge"
-version = "1.1.0"
+version = "1.2.0"
 description = "Stream photos, videos, and documents directly between an iPhone and Windows over USB or local Wi-Fi."
 authors = ["BanDrop Contributors"]
 license = "MIT OR Apache-2.0"
@@ -44,6 +44,15 @@ tower-http = { version = "0.7.1", features = ["limit"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
+    "Win32_System_Com",
+] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

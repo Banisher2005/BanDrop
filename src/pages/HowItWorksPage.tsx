@@ -802,20 +802,23 @@ export function HowItWorksPage({
 
           <details className="guide-faq-item">
             <summary className="guide-faq-summary">
-              <span>Wi-Fi QR page won&rsquo;t open in Safari (Windows Firewall Private network)</span>
+              <span>Wi-Fi QR page won&rsquo;t open in Safari (Router isolation or Firewall)</span>
               <ChevronDownIcon />
             </summary>
             <div className="guide-faq-body">
               <p>
-                Verify that your iPhone and PC are connected to the exact same Wi-Fi network (not a
-                guest Wi-Fi with client isolation). On Windows, open{" "}
-                <strong>Settings → Network &amp; internet → Wi-Fi</strong>, select your network,
-                and switch the network profile from <strong>Public</strong> to{" "}
-                <strong>Private</strong>.
+                Many home, fiber, hotel, hostel, and office routers block devices on Wi-Fi from
+                reaching each other directly—without changing any router settings, click{" "}
+                <strong>Can&rsquo;t connect? Use Direct PC Hotspot</strong> inside Wi-Fi Drop. Your
+                PC creates a direct local Wi-Fi link with a scannable join QR code so your iPhone
+                connects straight to Windows.
               </p>
               <p>
-                Confirm Windows Defender Firewall allows BanDrop on Private networks, then stop and
-                restart Wi-Fi Drop in BanDrop if your PC&rsquo;s local IP address changed.
+                You can also connect your Windows PC to your iPhone&rsquo;s{" "}
+                <strong>Personal Hotspot</strong> — BanDrop listens across all local adapters and
+                updates the QR code automatically within 2 seconds. If Windows Defender Firewall is
+                blocking local traffic on a new laptop, click <strong>Allow in Firewall</strong> in
+                the Wi-Fi Drop card.
               </p>
             </div>
           </details>
