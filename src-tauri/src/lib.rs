@@ -132,6 +132,7 @@ pub fn run() {
             commands::get_usb_preview,
             commands::enqueue_usb_downloads,
             commands::enqueue_usb_uploads,
+            commands::delete_usb_items,
             commands::start_wifi_server,
             commands::stop_wifi_server,
             commands::get_wifi_status,

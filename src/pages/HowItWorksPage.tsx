@@ -590,12 +590,14 @@ export function HowItWorksPage({
             <ul className="guide-matrix-list">
               <li className="guide-matrix-item">
                 <strong className="guide-matrix-item-title">
-                  Photos &amp; Videos (iPhone → PC)
+                  Photos &amp; Videos (iPhone → PC + Safe Delete)
                 </strong>
                 <p className="guide-matrix-item-text">
                   Preview Camera Roll (<code className="guide-code">DCIM</code>) thumbnails and
-                  full-size photos live inside BanDrop, then copy at full USB speed with free
-                  automatic HEIC → JPG conversion or original quality intact.
+                  full-size photos live inside BanDrop, copy at full USB speed with free automatic
+                  HEIC → JPG conversion, and delete unwanted shots directly on your unlocked iPhone
+                  via Apple&rsquo;s official Windows PTP interface (keeps the Photos library clean;
+                  iCloud-offloaded items may still require deleting on-device).
                 </p>
               </li>
               <li className="guide-matrix-item">

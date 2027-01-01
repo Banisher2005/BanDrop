@@ -25,6 +25,7 @@ import {
   SearchIcon,
   ShieldCheckIcon,
   SparkleIcon,
+  TrashIcon,
   UploadIcon,
   UsbIcon,
   VideoIcon,
@@ -161,6 +162,8 @@ export function TransferPage({
   const [searchQuery, setSearchQuery] = useState("");
   const [loadingEntries, setLoadingEntries] = useState(false);
   const [busyTransferAction, setBusyTransferAction] = useState(false);
+  const [deletingItems, setDeletingItems] = useState(false);
+  const [pendingDeleteEntries, setPendingDeleteEntries] = useState<AfcEntry[] | null>(null);
   const [browseError, setBrowseError] = useState<UiError | null>(null);
   const [previewEntryPath, setPreviewEntryPath] = useState<string | null>(null);
   const [thumbCache, setThumbCache] = useState<
@@ -487,6 +490,100 @@ export function TransferPage({
   const handleOpenPreview = useCallback((path: string) => {
     setPreviewEntryPath(path);
   }, []);
+
+  const canDeleteInCurrentTab = sourceTab === "photos" || sourceTab === "apps";
+
+  // Close delete confirmation on Escape key
+  useEffect(() => {
+    if (!pendingDeleteEntries || deletingItems) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPendingDeleteEntries(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingDeleteEntries, deletingItems]);
+
+  const handleRequestDeleteSelected = () => {
+    if (!canDeleteInCurrentTab || selectedPaths.size === 0) return;
+    const targets = entries.filter((entry) => selectedPaths.has(entry.path));
+    if (targets.length === 0) return;
+    setPendingDeleteEntries(targets);
+  };
+
+  const handleRequestDeleteSingle = (entry: AfcEntry) => {
+    if (!canDeleteInCurrentTab) return;
+    setPendingDeleteEntries([entry]);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!activeUsbId || !activeScope || !pendingDeleteEntries || pendingDeleteEntries.length === 0) {
+      return;
+    }
+    const targets = pendingDeleteEntries;
+    setDeletingItems(true);
+    setBrowseError(null);
+    try {
+      const result = await api.deleteUsbItems(
+        activeUsbId,
+        activeScope,
+        targets.map((t) => t.path)
+      );
+      const deletedSet = new Set(result.deletedPaths);
+
+      if (deletedSet.size > 0) {
+        // If lightbox was open on a deleted photo, advance cleanly to the next remaining photo.
+        if (previewEntryPath && deletedSet.has(previewEntryPath)) {
+          const remainingPreview = previewableEntries.filter((e) => !deletedSet.has(e.path));
+          if (remainingPreview.length === 0) {
+            setPreviewEntryPath(null);
+          } else {
+            const nextIdx = Math.min(previewIndex, remainingPreview.length - 1);
+            setPreviewEntryPath(remainingPreview[Math.max(0, nextIdx)]?.path ?? null);
+          }
+        }
+
+        setEntries((prev) => prev.filter((e) => !deletedSet.has(e.path)));
+        setSelectedPaths((prev) => {
+          const next = new Set(prev);
+          for (const p of deletedSet) next.delete(p);
+          return next;
+        });
+
+        const itemWord =
+          sourceTab === "photos"
+            ? deletedSet.size === 1
+              ? "photo"
+              : "photos"
+            : deletedSet.size === 1
+              ? "item"
+              : "items";
+        onNotify(`Deleted ${deletedSet.size} ${itemWord} from ${activeUsbName}`);
+      }
+
+      if (result.failed.length > 0) {
+        const first = result.failed[0];
+        const summary =
+          result.failed.length === 1
+            ? `${first.name}: ${first.reason}`
+            : `${result.failed.length} items could not be deleted (e.g. ${first.name}: ${first.reason})`;
+        setBrowseError({
+          code: "USB_DELETE_FAILED",
+          message: summary,
+          recoverable: true,
+        });
+      }
+
+      setPendingDeleteEntries(null);
+    } catch (err) {
+      setBrowseError(asUiError(err));
+      setPendingDeleteEntries(null);
+    } finally {
+      setDeletingItems(false);
+    }
+  };
 
   const navigateUp = () => {
     if (currentPath === rootPathForSource) return;
@@ -1311,20 +1408,45 @@ export function TransferPage({
                             ? ` · ${formatBytes(selectedByteTotal)} + folder contents`
                             : ""}
                       </span>
-                      <button
-                        type="button"
-                        className="link-inline"
-                        onClick={() => setSelectedPaths(new Set())}
-                      >
-                        Clear selection
-                      </button>
+                      <div className="selection-bar-actions">
+                        <button
+                          type="button"
+                          className="link-inline"
+                          onClick={() => setSelectedPaths(new Set())}
+                        >
+                          Clear selection
+                        </button>
+                        {canDeleteInCurrentTab && (
+                          <button
+                            type="button"
+                            className="btn subtle-danger tiny"
+                            disabled={busyTransferAction || deletingItems}
+                            onClick={handleRequestDeleteSelected}
+                            title={
+                              sourceTab === "photos"
+                                ? "Delete selected photos/videos directly from your iPhone via Apple PTP"
+                                : "Delete selected items from this iPhone app's Documents folder"
+                            }
+                          >
+                            <TrashIcon size={13} />
+                            <span>
+                              {deletingItems ? "Deleting…" : "Delete from iPhone"}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
                   {browseError && (
                     <div className="inline-error">
                       <div>
-                        <strong>Couldn&apos;t read folder:</strong> {browseError.message}
+                        <strong>
+                          {browseError.code === "USB_DELETE_FAILED"
+                            ? "Could not delete from iPhone:"
+                            : "Couldn't complete action:"}
+                        </strong>{" "}
+                        {browseError.message}
                       </div>
                       <button
                         type="button"
@@ -1606,6 +1728,7 @@ export function TransferPage({
           isSelected={selectedPaths.has(previewableEntries[previewIndex].path)}
           autoConvertHeic={autoConvertHeic}
           copying={busyTransferAction}
+          deleting={deletingItems}
           onClose={() => setPreviewEntryPath(null)}
           onNavigate={(nextIndex) => {
             const target = previewableEntries[nextIndex];
@@ -1613,7 +1736,94 @@ export function TransferPage({
           }}
           onToggleSelect={toggleEntrySelection}
           onCopySingle={(entry) => void handleCopySingle(entry)}
+          onRequestDelete={canDeleteInCurrentTab ? handleRequestDeleteSingle : undefined}
         />
+      )}
+
+      {pendingDeleteEntries && pendingDeleteEntries.length > 0 && (
+        <div
+          className="confirm-backdrop"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-title"
+          onClick={() => {
+            if (!deletingItems) setPendingDeleteEntries(null);
+          }}
+        >
+          <div className="confirm-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="confirm-dialog-head">
+              <span className="confirm-dialog-icon">
+                <TrashIcon size={18} />
+              </span>
+              <div>
+                <h2 id="confirm-delete-title">
+                  Delete {pendingDeleteEntries.length}{" "}
+                  {sourceTab === "photos"
+                    ? pendingDeleteEntries.length === 1
+                      ? "photo"
+                      : "photos"
+                    : pendingDeleteEntries.length === 1
+                      ? "item"
+                      : "items"}{" "}
+                  from {activeUsbName}?
+                </h2>
+                <p className="confirm-dialog-copy">
+                  {sourceTab === "photos" ? (
+                    <>
+                      This deletes the selected files directly on your iPhone using Apple&rsquo;s
+                      USB PTP interface (usually permanently, bypassing Recently Deleted). Keep
+                      your iPhone screen unlocked while deleting.
+                    </>
+                  ) : (
+                    <>
+                      This permanently deletes the selected items from{" "}
+                      <strong>{selectedApp?.name ?? "this app"}</strong> on your iPhone.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <ul className="confirm-file-list">
+              {pendingDeleteEntries.slice(0, 4).map((item) => (
+                <li key={item.path}>
+                  <span className="truncate-name">{item.name}</span>
+                  {!item.isDir && (
+                    <span className="confirm-file-size tabular-num">
+                      {formatBytes(item.size)}
+                    </span>
+                  )}
+                </li>
+              ))}
+              {pendingDeleteEntries.length > 4 && (
+                <li className="confirm-file-more">
+                  and {pendingDeleteEntries.length - 4} more…
+                </li>
+              )}
+            </ul>
+
+            <div className="confirm-dialog-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={deletingItems}
+                onClick={() => setPendingDeleteEntries(null)}
+                autoFocus
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={deletingItems}
+                onClick={() => void handleConfirmDelete()}
+              >
+                <TrashIcon size={14} />
+                <span>{deletingItems ? "Deleting…" : "Delete permanently"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

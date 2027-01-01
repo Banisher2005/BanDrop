@@ -54,6 +54,17 @@ export interface PreviewResult {
   format: string;
 }
 
+export interface UsbDeleteFailure {
+  path: string;
+  name: string;
+  reason: string;
+}
+
+export interface UsbDeleteResult {
+  deletedPaths: string[];
+  failed: UsbDeleteFailure[];
+}
+
 export type WifiNetworkKind =
   | "pcHotspot"
   | "phoneHotspot"

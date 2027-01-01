@@ -12,6 +12,9 @@ use crate::transfer::manager::{TransferManager, UploadChunkSink};
 use crate::transfer::state::TransferRecord;
 use crate::usb::discovery::UsbDeviceManager;
 use crate::usb::error_map::map_idevice_error;
+use crate::usb::wpd_delete::{
+    delete_dcim_via_wpd, UsbDeleteFailure, UsbDeleteResult, WpdDeleteTarget,
+};
 use idevice::afc::errors::AfcError;
 use idevice::afc::file::OwnedFileDescriptor;
 use idevice::afc::opcode::AfcFopenMode;
@@ -632,6 +635,162 @@ pub async fn fetch_usb_preview(
     Ok(preview)
 }
 
+/// Validates that a requested delete path is permitted:
+/// - `AfcScope::Media`: strictly a file inside `/DCIM/...` (deleted safely via Windows WPD/PTP).
+/// - `AfcScope::AppDocuments`: strictly an entry inside `/Documents/...` (never `/Documents` itself).
+pub fn validate_delete_path(scope: &AfcScope, raw_path: &str) -> Result<String, AppError> {
+    let safe = validate_afc_relative_path(scope, raw_path)?;
+    match scope {
+        AfcScope::Media => {
+            if !safe.starts_with("/DCIM/") || safe == "/DCIM" {
+                return Err(AppError::UnsupportedPath);
+            }
+            Ok(safe)
+        }
+        AfcScope::AppDocuments { .. } => {
+            if safe == "/Documents" || !safe.starts_with("/Documents/") {
+                return Err(AppError::UnsupportedPath);
+            }
+            Ok(safe)
+        }
+    }
+}
+
+/// Deletes selected files from a connected USB iPhone:
+/// - Camera Roll (`/DCIM/...`): safely uses Windows Portable Devices (PTP `DeleteObject`) so
+///   iOS updates `Photos.sqlite` cleanly instead of leaving orphaned database records.
+/// - Shared App Folders (`/Documents/...`): removes files/subfolders directly via HouseArrest AFC.
+pub async fn delete_usb_items(
+    usb_manager: Arc<UsbDeviceManager>,
+    device_id: &str,
+    scope: &AfcScope,
+    raw_remote_paths: &[String],
+) -> Result<UsbDeleteResult, AppError> {
+    if raw_remote_paths.is_empty() {
+        return Ok(UsbDeleteResult {
+            deleted_paths: Vec::new(),
+            failed: Vec::new(),
+        });
+    }
+
+    let mut validated = Vec::with_capacity(raw_remote_paths.len());
+    for raw in raw_remote_paths {
+        validated.push(validate_delete_path(scope, raw)?);
+    }
+
+    let provider = usb_manager.open_provider(device_id).await?;
+    let mut afc = open_scoped_afc(provider.as_ref(), scope).await?;
+
+    match scope {
+        AfcScope::AppDocuments { .. } => {
+            let mut deleted_paths = Vec::new();
+            let mut failed = Vec::new();
+
+            for safe_path in validated {
+                let name = safe_path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&safe_path)
+                    .to_string();
+                let is_dir = match afc.get_file_info(&safe_path).await {
+                    Ok(info) => info.st_ifmt == "S_IFDIR",
+                    Err(IdeviceError::Afc(AfcError::ObjectNotFound)) => {
+                        deleted_paths.push(safe_path);
+                        continue;
+                    }
+                    Err(err) => {
+                        failed.push(UsbDeleteFailure {
+                            path: safe_path,
+                            name,
+                            reason: map_idevice_error(&err).to_string(),
+                        });
+                        continue;
+                    }
+                };
+
+                let remove_res = if is_dir {
+                    afc.remove_all(&safe_path).await
+                } else {
+                    afc.remove(&safe_path).await
+                };
+
+                match remove_res {
+                    Ok(()) => deleted_paths.push(safe_path),
+                    Err(err) => failed.push(UsbDeleteFailure {
+                        path: safe_path,
+                        name,
+                        reason: map_idevice_error(&err).to_string(),
+                    }),
+                }
+            }
+
+            Ok(UsbDeleteResult {
+                deleted_paths,
+                failed,
+            })
+        }
+        AfcScope::Media => {
+            let mut targets = Vec::new();
+            let mut pre_failed = Vec::new();
+
+            for safe_path in validated {
+                let name = safe_path
+                    .rsplit('/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&safe_path)
+                    .to_string();
+                match afc.get_file_info(&safe_path).await {
+                    Ok(info) if info.st_ifmt == "S_IFDIR" => {
+                        pre_failed.push(UsbDeleteFailure {
+                            path: safe_path,
+                            name,
+                            reason: "Deleting entire DCIM folders is not allowed.".to_string(),
+                        });
+                    }
+                    Ok(info) => {
+                        targets.push(WpdDeleteTarget {
+                            remote_path: safe_path,
+                            file_name: name,
+                            size: info.size as u64,
+                        });
+                    }
+                    Err(IdeviceError::Afc(AfcError::ObjectNotFound)) => {
+                        pre_failed.push(UsbDeleteFailure {
+                            path: safe_path,
+                            name,
+                            reason: "File no longer exists on the iPhone.".to_string(),
+                        });
+                    }
+                    Err(err) => {
+                        pre_failed.push(UsbDeleteFailure {
+                            path: safe_path,
+                            name,
+                            reason: map_idevice_error(&err).to_string(),
+                        });
+                    }
+                }
+            }
+
+            // Release AFC connection before invoking WPD/PTP deletion.
+            drop(afc);
+            drop(provider);
+
+            let udid = device_id.strip_prefix("usb:").map(str::to_string);
+            let mut result = if targets.is_empty() {
+                UsbDeleteResult {
+                    deleted_paths: Vec::new(),
+                    failed: Vec::new(),
+                }
+            } else {
+                delete_dcim_via_wpd(udid, targets).await?
+            };
+            result.failed.extend(pre_failed);
+            Ok(result)
+        }
+    }
+}
+
 /// Validates that a PC -> iPhone USB upload targets ONLY a validated `AppDocuments` bundle
 /// and normalized `/Documents` target directory (never `/DCIM` or `/var/mobile/Media`).
 pub fn validate_upload_target(
@@ -936,6 +1095,38 @@ mod tests {
                 "IMG_0001.JPG",
                 "IMG_0000.JPG"
             ]
+        );
+    }
+
+    #[test]
+    fn validates_delete_paths_strictly_inside_dcim_and_app_documents() {
+        assert_eq!(
+            validate_delete_path(&AfcScope::Media, "/DCIM/104APPLE/IMG_4821.HEIC").unwrap(),
+            "/DCIM/104APPLE/IMG_4821.HEIC"
+        );
+        assert_eq!(
+            validate_delete_path(&AfcScope::Media, "/DCIM"),
+            Err(AppError::UnsupportedPath)
+        );
+        assert_eq!(
+            validate_delete_path(&AfcScope::Media, "/PhotoData/Photos.sqlite"),
+            Err(AppError::UnsupportedPath)
+        );
+
+        let app_scope = AfcScope::AppDocuments {
+            bundle_id: "com.google.chrome.ios".to_string(),
+        };
+        assert_eq!(
+            validate_delete_path(&app_scope, "/Documents/report.pdf").unwrap(),
+            "/Documents/report.pdf"
+        );
+        assert_eq!(
+            validate_delete_path(&app_scope, "/Documents"),
+            Err(AppError::UnsupportedPath)
+        );
+        assert_eq!(
+            validate_delete_path(&app_scope, "/Documents/../Library/secret"),
+            Err(AppError::UnsupportedPath)
         );
     }
 

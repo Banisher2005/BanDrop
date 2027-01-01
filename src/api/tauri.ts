@@ -10,6 +10,7 @@ import type {
   TransferRecord,
   UiError,
   UnifiedDevice,
+  UsbDeleteResult,
   WifiServerStatus,
 } from "../types/ipc";
 
@@ -74,6 +75,16 @@ export const api = {
       bundleId,
       targetDir,
       localPaths,
+    }),
+  deleteUsbItems: (
+    deviceId: string,
+    scope: AfcScope,
+    remotePaths: string[]
+  ) =>
+    invoke<UsbDeleteResult>("delete_usb_items", {
+      deviceId,
+      scope,
+      remotePaths,
     }),
   revealInExplorer: (path: string) =>
     invoke<void>("reveal_in_explorer", { path }),

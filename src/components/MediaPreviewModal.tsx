@@ -16,6 +16,7 @@ import {
   DownloadIcon,
   RefreshIcon,
   SparkleIcon,
+  TrashIcon,
   XIcon,
 } from "./Icons";
 
@@ -29,10 +30,12 @@ interface MediaPreviewModalProps {
   isSelected: boolean;
   autoConvertHeic: boolean;
   copying: boolean;
+  deleting?: boolean;
   onClose: () => void;
   onNavigate: (nextIndex: number) => void;
   onToggleSelect: (path: string) => void;
   onCopySingle: (entry: AfcEntry) => void;
+  onRequestDelete?: (entry: AfcEntry) => void;
 }
 
 const MAX_HD_CACHE = 24;
@@ -47,10 +50,12 @@ export function MediaPreviewModal({
   isSelected,
   autoConvertHeic,
   copying,
+  deleting = false,
   onClose,
   onNavigate,
   onToggleSelect,
   onCopySingle,
+  onRequestDelete,
 }: MediaPreviewModalProps) {
   const entry = entries[currentIndex];
   const hdCacheRef = useRef<Map<string, PreviewResult>>(new Map());
@@ -297,6 +302,19 @@ export function MediaPreviewModal({
           </div>
 
           <div className="lightbox-actions">
+            {onRequestDelete && (
+              <button
+                type="button"
+                className="btn subtle-danger small"
+                disabled={copying || deleting}
+                onClick={() => onRequestDelete(entry)}
+                title="Delete this photo from your iPhone"
+              >
+                <TrashIcon size={14} />
+                <span>{deleting ? "Deleting…" : "Delete"}</span>
+              </button>
+            )}
+
             <button
               type="button"
               className={`btn small ${isSelected ? "lightbox-selected-btn" : ""}`}
@@ -310,7 +328,7 @@ export function MediaPreviewModal({
             <button
               type="button"
               className="btn primary small"
-              disabled={copying}
+              disabled={copying || deleting}
               onClick={() => onCopySingle(entry)}
             >
               <DownloadIcon size={15} />

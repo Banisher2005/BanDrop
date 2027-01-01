@@ -5,12 +5,14 @@ use crate::storage::history::{AppSettings, LocalStore};
 use crate::transfer::manager::TransferManager;
 use crate::transfer::state::{TransferDirection, TransferRecord};
 use crate::usb::afc_browser::{
-    browse_afc_directory, browse_usb_photos as fetch_usb_photos, enqueue_afc_downloads,
-    enqueue_afc_uploads, fetch_usb_preview, list_shared_apps, AfcEntry, SharedApp,
+    browse_afc_directory, browse_usb_photos as fetch_usb_photos,
+    delete_usb_items as run_usb_delete, enqueue_afc_downloads, enqueue_afc_uploads,
+    fetch_usb_preview, list_shared_apps, AfcEntry, SharedApp,
 };
 use crate::usb::discovery::{
     DeviceConnectionType, DeviceTrustState, UnifiedDevice, UsbDeviceManager,
 };
+use crate::usb::wpd_delete::UsbDeleteResult;
 use crate::wifi::hotspot::open_hotspot_settings as launch_hotspot_settings;
 use crate::wifi::server::{WifiServerController, WifiServerStatus};
 use std::path::{Path, PathBuf};
@@ -199,6 +201,18 @@ pub async fn enqueue_usb_uploads(
     )
     .await
     .map_err(UiError::from)
+}
+
+#[tauri::command]
+pub async fn delete_usb_items(
+    state: State<'_, AppState>,
+    device_id: String,
+    scope: AfcScope,
+    remote_paths: Vec<String>,
+) -> Result<UsbDeleteResult, UiError> {
+    run_usb_delete(state.usb_manager.clone(), &device_id, &scope, &remote_paths)
+        .await
+        .map_err(UiError::from)
 }
 
 #[tauri::command]
