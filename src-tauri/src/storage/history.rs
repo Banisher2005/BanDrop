@@ -6,6 +6,16 @@ use tokio::fs;
 
 const MAX_HISTORY_RECORDS: usize = 500;
 
+/// User interface theme preference persisted locally.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePreference {
+    #[default]
+    Light,
+    Dark,
+    System,
+}
+
 /// User-configurable application settings persisted locally in JSON.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -14,6 +24,8 @@ pub struct AppSettings {
     pub wifi_port: u16,
     pub wifi_auto_start: bool,
     pub mdns_enabled: bool,
+    #[serde(default)]
+    pub theme: ThemePreference,
 }
 
 impl AppSettings {
@@ -24,29 +36,30 @@ impl AppSettings {
             wifi_port: 8765,
             wifi_auto_start: true,
             mdns_enabled: true,
+            theme: ThemePreference::default(),
         }
     }
 }
 
-/// Resolves a sensible default Windows download directory (`%USERPROFILE%\Downloads\PhoneBridge`).
+/// Resolves a sensible default Windows download directory (`%USERPROFILE%\Downloads\BanDrop`).
 #[must_use]
 pub fn default_download_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        return PathBuf::from(home).join("Downloads").join("PhoneBridge");
+        return PathBuf::from(home).join("Downloads").join("BanDrop");
     }
-    std::env::temp_dir().join("PhoneBridge")
+    std::env::temp_dir().join("BanDrop")
 }
 
-/// Resolves the local app configuration directory (`%LOCALAPPDATA%\PhoneBridge`).
+/// Resolves the local app configuration directory (`%LOCALAPPDATA%\BanDrop`).
 #[must_use]
 pub fn default_data_dir() -> PathBuf {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return PathBuf::from(local).join("PhoneBridge");
+        return PathBuf::from(local).join("BanDrop");
     }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        return PathBuf::from(home).join(".phonebridge");
+        return PathBuf::from(home).join(".bandrop");
     }
-    std::env::temp_dir().join("PhoneBridgeData")
+    std::env::temp_dir().join("BanDropData")
 }
 
 /// Persists `AppSettings` and terminal `TransferRecord` history locally using atomic renames.
@@ -138,6 +151,7 @@ mod tests {
             wifi_port: 9090,
             wifi_auto_start: false,
             mdns_enabled: false,
+            theme: ThemePreference::Dark,
         };
         store.save_settings(&updated).await.unwrap();
         assert_eq!(store.load_settings(fallback).await, updated);
@@ -170,5 +184,25 @@ mod tests {
         let history = store.load_history().await;
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].id, done.id);
+    }
+
+    #[tokio::test]
+    async fn deserializes_legacy_settings_without_theme_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::new(dir.path());
+        let legacy_json = r#"{
+            "downloadDir": "C:\\Users\\Test\\Downloads\\BanDrop",
+            "wifiPort": 8765,
+            "wifiAutoStart": true,
+            "mdnsEnabled": true
+        }"#;
+        std::fs::write(dir.path().join("settings.json"), legacy_json).unwrap();
+
+        let loaded = store.load_settings(dir.path().join("Fallback")).await;
+        assert_eq!(loaded.theme, ThemePreference::Light);
+        assert_eq!(
+            loaded.download_dir,
+            PathBuf::from(r"C:\Users\Test\Downloads\BanDrop")
+        );
     }
 }

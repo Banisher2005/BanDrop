@@ -2,7 +2,9 @@ use crate::error::{AppError, UiError};
 use crate::security::path_guard::sanitize_filename;
 use crate::storage::history::LocalStore;
 use crate::storage::stream_writer::{PartFileWriter, STREAM_CHUNK_SIZE};
-use crate::transfer::state::{now_unix_ms, TransferRecord, TransferStatus, TransferTransport};
+use crate::transfer::state::{
+    now_unix_ms, TransferDirection, TransferRecord, TransferStatus, TransferTransport,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +23,14 @@ pub struct TransferExecutionHandle {
     pub id: String,
     pub cancel: CancellationToken,
     pub pause_rx: watch::Receiver<bool>,
+}
+
+/// Destination sink accepting bounded `<= STREAM_CHUNK_SIZE` upload chunks.
+pub trait UploadChunkSink {
+    fn write_chunk(
+        &mut self,
+        chunk: &[u8],
+    ) -> impl std::future::Future<Output = Result<(), AppError>> + Send;
 }
 
 struct TransferSlot {
@@ -199,7 +209,7 @@ impl TransferManager {
         Ok(updated)
     }
 
-    /// Registers a queued USB transfer item ready to run when a queue slot is acquired.
+    /// Registers a queued iPhone -> PC USB download transfer item ready to run when a slot is acquired.
     pub async fn enqueue_usb_transfer(
         &self,
         device_id: String,
@@ -207,11 +217,48 @@ impl TransferManager {
         raw_filename: &str,
         total_bytes: Option<u64>,
     ) -> Result<(TransferRecord, TransferExecutionHandle), AppError> {
+        self.enqueue_usb_with_direction(
+            device_id,
+            device_name,
+            raw_filename,
+            total_bytes,
+            TransferDirection::Receive,
+        )
+        .await
+    }
+
+    /// Registers a queued PC -> iPhone USB upload transfer item ready to run when a slot is acquired.
+    pub async fn enqueue_usb_upload_transfer(
+        &self,
+        device_id: String,
+        device_name: String,
+        raw_filename: &str,
+        total_bytes: Option<u64>,
+    ) -> Result<(TransferRecord, TransferExecutionHandle), AppError> {
+        self.enqueue_usb_with_direction(
+            device_id,
+            device_name,
+            raw_filename,
+            total_bytes,
+            TransferDirection::Send,
+        )
+        .await
+    }
+
+    async fn enqueue_usb_with_direction(
+        &self,
+        device_id: String,
+        device_name: String,
+        raw_filename: &str,
+        total_bytes: Option<u64>,
+        direction: TransferDirection,
+    ) -> Result<(TransferRecord, TransferExecutionHandle), AppError> {
         let clean_name = sanitize_filename(raw_filename)?;
         let id = Uuid::new_v4().to_string();
-        let record = TransferRecord::new(
+        let record = TransferRecord::new_with_direction(
             id.clone(),
             TransferTransport::Usb,
+            direction,
             device_id,
             device_name,
             clean_name,
@@ -236,7 +283,7 @@ impl TransferManager {
             guard.insert(id.clone(), slot);
         }
 
-        info!(transfer_id = %id, transport = "usb", "transfer enqueued");
+        info!(transfer_id = %id, transport = "usb", ?direction, "transfer enqueued");
         let _ = self.events_tx.send(record.clone());
 
         Ok((
@@ -504,6 +551,67 @@ impl TransferManager {
         Ok((final_path, total))
     }
 
+    /// Streams an `AsyncRead` local file source into a remote `UploadChunkSink` in strictly
+    /// bounded 64 KiB chunks, honoring cooperative pause and cancellation.
+    pub async fn stream_upload_with_controls<R, S>(
+        &self,
+        handle: &mut TransferExecutionHandle,
+        mut reader: R,
+        sink: &mut S,
+    ) -> Result<u64, AppError>
+    where
+        R: AsyncRead + Unpin,
+        S: UploadChunkSink,
+    {
+        let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+        let mut total_written: u64 = 0;
+
+        loop {
+            while *handle.pause_rx.borrow() {
+                tokio::select! {
+                    biased;
+                    () = handle.cancel.cancelled() => {
+                        return Err(AppError::TransferCancelled);
+                    }
+                    changed = handle.pause_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let read_res = tokio::select! {
+                biased;
+                () = handle.cancel.cancelled() => {
+                    return Err(AppError::TransferCancelled);
+                }
+                res = reader.read(&mut buf) => res,
+            };
+
+            let bytes_read = match read_res {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) => return Err(AppError::from_io_error(&err)),
+            };
+
+            if handle.cancel.is_cancelled() {
+                return Err(AppError::TransferCancelled);
+            }
+
+            sink.write_chunk(&buf[..bytes_read]).await?;
+
+            total_written = total_written
+                .checked_add(bytes_read as u64)
+                .ok_or_else(|| AppError::Internal("transfer size overflow".to_string()))?;
+
+            self.update_progress(&handle.id, bytes_read as u64, total_written)
+                .await;
+        }
+
+        Ok(total_written)
+    }
+
     fn collect_records(map: &HashMap<String, TransferSlot>) -> Vec<TransferRecord> {
         map.values().map(|slot| slot.record.clone()).collect()
     }
@@ -618,5 +726,105 @@ mod tests {
         let list = reloaded.list_transfers().await;
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, record.id);
+    }
+
+    struct MemoryUploadSink {
+        data: Vec<u8>,
+        max_chunk_seen: usize,
+        cancel_after_bytes: Option<(usize, CancellationToken)>,
+    }
+
+    impl UploadChunkSink for MemoryUploadSink {
+        async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), AppError> {
+            assert!(chunk.len() <= STREAM_CHUNK_SIZE);
+            self.max_chunk_seen = self.max_chunk_seen.max(chunk.len());
+            self.data.extend_from_slice(chunk);
+            if let Some((threshold, token)) = &self.cancel_after_bytes {
+                if self.data.len() >= *threshold {
+                    token.cancel();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn streams_usb_upload_bounded_chunks_with_pause_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::new(dir.path());
+        let manager = TransferManager::new(store).await;
+
+        let payload_len = STREAM_CHUNK_SIZE * 3 + 333;
+        let payload: Vec<u8> = (0..payload_len).map(|i| (i % 233) as u8).collect();
+
+        let (record, mut handle) = manager
+            .enqueue_usb_upload_transfer(
+                "usb:1".to_string(),
+                "Test iPhone".to_string(),
+                "report.pdf",
+                Some(payload_len as u64),
+            )
+            .await
+            .unwrap();
+        assert_eq!(record.direction, TransferDirection::Send);
+
+        let _permit = manager.acquire_slot(&handle.cancel).await.unwrap();
+        manager
+            .mark_active(&record.id, Some(payload_len as u64))
+            .await
+            .unwrap();
+        manager.pause_transfer(&record.id).await.unwrap();
+
+        let manager_clone = manager.clone();
+        let id_clone = record.id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            manager_clone.resume_transfer(&id_clone).await.unwrap();
+        });
+
+        let mut sink = MemoryUploadSink {
+            data: Vec::new(),
+            max_chunk_seen: 0,
+            cancel_after_bytes: None,
+        };
+        let written = manager
+            .stream_upload_with_controls(&mut handle, Cursor::new(payload.clone()), &mut sink)
+            .await
+            .unwrap();
+        assert_eq!(written, payload_len as u64);
+        assert_eq!(sink.max_chunk_seen, STREAM_CHUNK_SIZE);
+        assert_eq!(sink.data, payload);
+
+        manager
+            .mark_completed(&record.id, PathBuf::from("/Documents/report.pdf"), written)
+            .await;
+        let done = manager.get_transfer(&record.id).await.unwrap();
+        assert_eq!(done.status, TransferStatus::Completed);
+        assert_eq!(done.direction, TransferDirection::Send);
+
+        // Verify cancellation mid-upload returns TransferCancelled cleanly.
+        let (rec2, mut handle2) = manager
+            .enqueue_usb_upload_transfer(
+                "usb:1".to_string(),
+                "Test iPhone".to_string(),
+                "large.bin",
+                Some(payload_len as u64),
+            )
+            .await
+            .unwrap();
+        manager
+            .mark_active(&rec2.id, Some(payload_len as u64))
+            .await
+            .unwrap();
+        let mut cancel_sink = MemoryUploadSink {
+            data: Vec::new(),
+            max_chunk_seen: 0,
+            cancel_after_bytes: Some((STREAM_CHUNK_SIZE, handle2.cancel.clone())),
+        };
+        let res = manager
+            .stream_upload_with_controls(&mut handle2, Cursor::new(payload), &mut cancel_sink)
+            .await;
+        assert_eq!(res, Err(AppError::TransferCancelled));
+        assert_eq!(cancel_sink.data.len(), STREAM_CHUNK_SIZE);
     }
 }

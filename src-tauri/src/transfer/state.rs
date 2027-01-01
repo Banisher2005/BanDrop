@@ -3,12 +3,23 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Transport used to move a file from iPhone to PC.
+/// Transport used to move a file between iPhone and PC.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TransferTransport {
     Usb,
     Wifi,
+}
+
+/// Direction of a file transfer relative to this PC.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum TransferDirection {
+    /// Incoming transfer (iPhone -> PC).
+    #[default]
+    Receive,
+    /// Outgoing transfer (PC -> iPhone).
+    Send,
 }
 
 /// Lifecycle states for a unified transfer item.
@@ -77,6 +88,8 @@ impl fmt::Display for TransferStatus {
 pub struct TransferRecord {
     pub id: String,
     pub transport: TransferTransport,
+    #[serde(default)]
+    pub direction: TransferDirection,
     pub device_id: String,
     pub device_name: String,
     pub file_name: String,
@@ -101,10 +114,35 @@ impl TransferRecord {
         total_bytes: Option<u64>,
         initial_status: TransferStatus,
     ) -> Self {
+        Self::new_with_direction(
+            id,
+            transport,
+            TransferDirection::Receive,
+            device_id,
+            device_name,
+            file_name,
+            total_bytes,
+            initial_status,
+        )
+    }
+
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_direction(
+        id: String,
+        transport: TransferTransport,
+        direction: TransferDirection,
+        device_id: String,
+        device_name: String,
+        file_name: String,
+        total_bytes: Option<u64>,
+        initial_status: TransferStatus,
+    ) -> Self {
         let now = now_unix_ms();
         Self {
             id,
             transport,
+            direction,
             device_id,
             device_name,
             file_name,
@@ -184,5 +222,51 @@ mod tests {
             rec.transition_to(TransferStatus::Active, None),
             Err(AppError::InvalidStateTransition { .. })
         ));
+    }
+
+    #[test]
+    fn defaults_direction_to_receive_and_supports_send_and_legacy_json() {
+        let rec = TransferRecord::new(
+            "tx-recv".to_string(),
+            TransferTransport::Usb,
+            "usb:1".to_string(),
+            "iPhone".to_string(),
+            "photo.heic".to_string(),
+            Some(100),
+            TransferStatus::Queued,
+        );
+        assert_eq!(rec.direction, TransferDirection::Receive);
+
+        let send = TransferRecord::new_with_direction(
+            "tx-send".to_string(),
+            TransferTransport::Usb,
+            TransferDirection::Send,
+            "usb:1".to_string(),
+            "iPhone".to_string(),
+            "notes.pdf".to_string(),
+            Some(200),
+            TransferStatus::Queued,
+        );
+        assert_eq!(send.direction, TransferDirection::Send);
+        let serialized = serde_json::to_value(&send).unwrap();
+        assert_eq!(serialized["direction"], "send");
+
+        let legacy_json = r#"{
+            "id": "tx-legacy",
+            "transport": "wifi",
+            "deviceId": "wifi-1",
+            "deviceName": "iPhone",
+            "fileName": "clip.mov",
+            "destPath": null,
+            "totalBytes": 512,
+            "transferredBytes": 512,
+            "speedBytesPerSec": 0,
+            "status": "completed",
+            "error": null,
+            "createdAtMs": 100,
+            "updatedAtMs": 200
+        }"#;
+        let parsed: TransferRecord = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.direction, TransferDirection::Receive);
     }
 }

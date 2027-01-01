@@ -1,9 +1,11 @@
 use crate::error::{AppError, USB_DRIVER_HELP_URL};
 use crate::usb::error_map::{map_idevice_error, map_rusbmux_error};
 use crate::usb::pairing::{
-    pair_device_interactive, probe_unpaired_device_name, verify_pairing_session, PairingStore,
+    pair_device_interactive, probe_unpaired_device_metadata, verify_pairing_session,
+    LockdownDeviceMetadata, PairingStore,
 };
 use futures_util::StreamExt;
+use idevice::pairing_file::PairingFile;
 use idevice::provider::IdeviceProvider;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdConnection};
 use rusbmux::device::{usb::UsbDevice, Device as RusbmuxDevice};
@@ -11,13 +13,16 @@ use rusbmux::provider::RusbmuxProvider;
 use rusbmux::usb_backend::{UsbBackend, DEFAULT_BACKEND};
 use rusbmux::watcher::{watch_usb, UsbEvent};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
+
+const CLIENT_LABEL: &str = "BanDrop";
+const DEVICE_CACHE_TTL: Duration = Duration::from_secs(15);
 
 /// Connection transport displayed in the unified device list.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -49,6 +54,94 @@ pub struct UnifiedDevice {
     pub udid: Option<String>,
     pub help_url: Option<String>,
     pub detail: Option<String>,
+    pub model_name: Option<String>,
+    pub ios_version: Option<String>,
+    pub battery_percent: Option<u8>,
+    pub battery_charging: Option<bool>,
+    pub total_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+}
+
+impl UnifiedDevice {
+    #[must_use]
+    fn from_usb_metadata(
+        id: String,
+        udid: String,
+        fallback_name: &str,
+        trust_state: DeviceTrustState,
+        detail: &str,
+        meta: LockdownDeviceMetadata,
+    ) -> Self {
+        Self {
+            id,
+            name: meta.name.unwrap_or_else(|| fallback_name.to_string()),
+            connection_type: DeviceConnectionType::Usb,
+            trust_state,
+            udid: Some(udid),
+            help_url: None,
+            detail: Some(detail.to_string()),
+            model_name: meta.model_name,
+            ios_version: meta.ios_version,
+            battery_percent: meta.battery_percent,
+            battery_charging: meta.battery_charging,
+            total_bytes: meta.total_bytes,
+            free_bytes: meta.free_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedDeviceInfo {
+    device: UnifiedDevice,
+    cached_at: Instant,
+}
+
+/// Short-lived TTL cache for verified USB device trust & metadata snapshots.
+///
+/// Prevents repeated `lockdownd` TLS `StartSession` handshakes on every poll tick while
+/// still allowing instant attach/detach updates from `usbmuxd` (`get_devices`) and immediate
+/// re-probing when untrusted, locked, expired, or explicitly force-refreshed.
+#[derive(Debug, Default)]
+struct DeviceMetadataCache {
+    entries: HashMap<String, CachedDeviceInfo>,
+}
+
+impl DeviceMetadataCache {
+    fn get_fresh(&self, udid: &str, force_refresh: bool, ttl: Duration) -> Option<UnifiedDevice> {
+        if force_refresh {
+            return None;
+        }
+        let entry = self.entries.get(udid)?;
+        if entry.device.trust_state != DeviceTrustState::Trusted {
+            return None;
+        }
+        if entry.cached_at.elapsed() >= ttl {
+            return None;
+        }
+        Some(entry.device.clone())
+    }
+
+    fn upsert(&mut self, udid: String, device: UnifiedDevice) {
+        if device.trust_state == DeviceTrustState::Trusted {
+            self.entries.insert(
+                udid,
+                CachedDeviceInfo {
+                    device,
+                    cached_at: Instant::now(),
+                },
+            );
+        } else {
+            self.entries.remove(&udid);
+        }
+    }
+
+    fn invalidate(&mut self, udid: &str) {
+        self.entries.remove(udid);
+    }
+
+    fn retain_attached(&mut self, attached_udids: &HashSet<String>) {
+        self.entries.retain(|udid, _| attached_udids.contains(udid));
+    }
 }
 
 struct ManagedRusbmuxDevice {
@@ -65,6 +158,7 @@ pub struct UsbDeviceManager {
     pairing_store: PairingStore,
     system_buid: Mutex<Option<String>>,
     rusbmux_devices: Arc<Mutex<HashMap<String, ManagedRusbmuxDevice>>>,
+    metadata_cache: Arc<Mutex<DeviceMetadataCache>>,
     driver_required: Arc<Mutex<bool>>,
     watcher_started: Mutex<bool>,
 }
@@ -76,6 +170,7 @@ impl UsbDeviceManager {
             pairing_store,
             system_buid: Mutex::new(None),
             rusbmux_devices: Arc::new(Mutex::new(HashMap::new())),
+            metadata_cache: Arc::new(Mutex::new(DeviceMetadataCache::default())),
             driver_required: Arc::new(Mutex::new(false)),
             watcher_started: Mutex::new(false),
         }
@@ -95,6 +190,7 @@ impl UsbDeviceManager {
 
         *started = true;
         let devices = self.rusbmux_devices.clone();
+        let cache = self.metadata_cache.clone();
         let driver_flag = self.driver_required.clone();
 
         tokio::spawn(async move {
@@ -116,6 +212,7 @@ impl UsbDeviceManager {
                                 .udid()
                                 .map(str::to_string)
                                 .unwrap_or_else(|| format!("mux-{id}"));
+                            cache.lock().await.invalidate(&udid);
                             let device_key = format!("usb:{udid}");
                             let entry = ManagedRusbmuxDevice {
                                 device: usb_dev,
@@ -138,6 +235,7 @@ impl UsbDeviceManager {
                                 key_opt.and_then(|k| guard.remove(&k))
                             };
                             if let Some(mut managed) = removed {
+                                cache.lock().await.invalidate(&managed.udid);
                                 let _ = managed.device.shutdown().await;
                                 info!(mux_id = id, "USB iOS device detached");
                             }
@@ -161,11 +259,15 @@ impl UsbDeviceManager {
 
     /// Lists USB iPhones from `usbmuxd` (if running) or embedded `rusbmux`, surfacing
     /// a distinct `UsbDriverRequired` entry if Windows lacks a compatible driver.
-    pub async fn list_usb_devices(&self) -> Vec<UnifiedDevice> {
+    ///
+    /// Verified `Trusted` metadata is served from a 15-second TTL cache unless
+    /// `force_refresh` is `true`, avoiding repeated `lockdownd` TLS handshakes while
+    /// keeping attach/detach detection immediate.
+    pub async fn list_usb_devices(&self, force_refresh: bool) -> Vec<UnifiedDevice> {
         self.ensure_watcher_started().await;
 
         if is_usbmuxd_tcp_listening().await {
-            return self.list_via_usbmuxd().await;
+            return self.list_via_usbmuxd(force_refresh).await;
         }
 
         // Refresh device metadata/trust state for embedded rusbmux devices.
@@ -176,7 +278,7 @@ impl UsbDeviceManager {
 
         let mut results = Vec::new();
         for key in keys {
-            if let Some(dev) = self.inspect_rusbmux_device(&key).await {
+            if let Some(dev) = self.inspect_rusbmux_device(&key, force_refresh).await {
                 results.push(dev);
             }
         }
@@ -197,6 +299,12 @@ impl UsbDeviceManager {
                     "Install WinUSB on the Apple Mobile Device USB interface (Zadig) or use Wi-Fi transfer."
                         .to_string(),
                 ),
+                model_name: None,
+                ios_version: None,
+                battery_percent: None,
+                battery_charging: None,
+                total_bytes: None,
+                free_bytes: None,
             });
         } else if !apple_usb_present {
             *self.driver_required.lock().await = false;
@@ -215,6 +323,8 @@ impl UsbDeviceManager {
             .strip_prefix("usb:")
             .ok_or(AppError::CableDisconnected)?;
 
+        self.metadata_cache.lock().await.invalidate(udid);
+
         if is_usbmuxd_tcp_listening().await {
             let mut conn = UsbmuxdConnection::default()
                 .await
@@ -223,40 +333,73 @@ impl UsbDeviceManager {
                 .get_device(udid)
                 .await
                 .map_err(|e| map_idevice_error(&e))?;
-            let provider = dev.to_provider(UsbmuxdAddr::default(), "PhoneBridge");
+            let provider = dev.to_provider(UsbmuxdAddr::default(), CLIENT_LABEL);
+
             if let Ok(pairing) = conn.get_pair_record(udid).await {
-                let (name, trusted) = verify_pairing_session(&provider, &pairing).await?;
+                let (meta, trusted) = verify_pairing_session(&provider, &pairing).await?;
                 if trusted {
                     let _ = self.pairing_store.save(udid, pairing).await;
-                    return Ok(UnifiedDevice {
-                        id: device_id.to_string(),
-                        name: name.unwrap_or_else(|| "iPhone (USB)".to_string()),
-                        connection_type: DeviceConnectionType::Usb,
-                        trust_state: DeviceTrustState::Trusted,
-                        udid: Some(udid.to_string()),
-                        help_url: None,
-                        detail: Some("usbmuxd (127.0.0.1:27015)".to_string()),
-                    });
+                    let unified = UnifiedDevice::from_usb_metadata(
+                        device_id.to_string(),
+                        udid.to_string(),
+                        "iPhone (USB)",
+                        DeviceTrustState::Trusted,
+                        "usbmuxd (127.0.0.1:27015)",
+                        meta,
+                    );
+                    self.metadata_cache
+                        .lock()
+                        .await
+                        .upsert(udid.to_string(), unified.clone());
+                    return Ok(unified);
                 }
             }
+
+            if let Some(cached_pairing) = self.pairing_store.load(udid).await {
+                if let Ok((meta, true)) = verify_pairing_session(&provider, &cached_pairing).await {
+                    save_pair_record_to_usbmuxd(&mut conn, udid, &cached_pairing).await;
+                    let unified = UnifiedDevice::from_usb_metadata(
+                        device_id.to_string(),
+                        udid.to_string(),
+                        "iPhone (USB)",
+                        DeviceTrustState::Trusted,
+                        "usbmuxd (127.0.0.1:27015)",
+                        meta,
+                    );
+                    self.metadata_cache
+                        .lock()
+                        .await
+                        .upsert(udid.to_string(), unified.clone());
+                    return Ok(unified);
+                }
+            }
+
             let buid = conn.get_buid().await.map_err(|e| map_idevice_error(&e))?;
             let pairing = pair_device_interactive(&provider, &buid).await?;
-            self.pairing_store.save(udid, pairing).await?;
-            let refreshed = self.open_provider(device_id).await?;
-            let name = probe_unpaired_device_name(refreshed.as_ref())
+            // Persist pairing record to BOTH usbmuxd (so UsbmuxdProvider can read it immediately)
+            // and BanDrop's local PairingStore.
+            save_pair_record_to_usbmuxd(&mut conn, udid, &pairing).await;
+            self.pairing_store.save(udid, pairing.clone()).await?;
+
+            let meta = match verify_pairing_session(&provider, &pairing).await {
+                Ok((meta, _)) => meta,
+                Err(_) => probe_unpaired_device_metadata(&provider)
+                    .await
+                    .unwrap_or_default(),
+            };
+            let unified = UnifiedDevice::from_usb_metadata(
+                device_id.to_string(),
+                udid.to_string(),
+                "iPhone (USB)",
+                DeviceTrustState::Trusted,
+                "usbmuxd (127.0.0.1:27015)",
+                meta,
+            );
+            self.metadata_cache
+                .lock()
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "iPhone (USB)".to_string());
-            return Ok(UnifiedDevice {
-                id: device_id.to_string(),
-                name,
-                connection_type: DeviceConnectionType::Usb,
-                trust_state: DeviceTrustState::Trusted,
-                udid: Some(udid.to_string()),
-                help_url: None,
-                detail: Some("usbmuxd (127.0.0.1:27015)".to_string()),
-            });
+                .upsert(udid.to_string(), unified.clone());
+            return Ok(unified);
         }
 
         let shared = {
@@ -266,45 +409,57 @@ impl UsbDeviceManager {
         };
 
         let buid = self.get_system_buid().await?;
-        let mut provider = RusbmuxProvider::new_from(shared, "PhoneBridge", Some(buid.clone()));
+        let mut provider = RusbmuxProvider::new_from(shared, CLIENT_LABEL, Some(buid.clone()));
         if let Some(cached) = self.pairing_store.load(udid).await {
-            if let Ok((name, true)) = verify_pairing_session(&provider, &cached).await {
+            if let Ok((meta, true)) = verify_pairing_session(&provider, &cached).await {
                 provider.set_pairing_file(cached);
-                let final_name = name.unwrap_or_else(|| "iPhone (USB)".to_string());
-                self.update_rusbmux_meta(device_id, final_name.clone(), DeviceTrustState::Trusted)
-                    .await;
-                return Ok(UnifiedDevice {
-                    id: device_id.to_string(),
-                    name: final_name,
-                    connection_type: DeviceConnectionType::Usb,
-                    trust_state: DeviceTrustState::Trusted,
-                    udid: Some(udid.to_string()),
-                    help_url: None,
-                    detail: Some("Embedded rusbmux (WinUSB)".to_string()),
-                });
+                let unified = UnifiedDevice::from_usb_metadata(
+                    device_id.to_string(),
+                    udid.to_string(),
+                    "iPhone (USB)",
+                    DeviceTrustState::Trusted,
+                    "Embedded rusbmux (WinUSB)",
+                    meta,
+                );
+                self.update_rusbmux_meta(
+                    device_id,
+                    unified.name.clone(),
+                    DeviceTrustState::Trusted,
+                )
+                .await;
+                self.metadata_cache
+                    .lock()
+                    .await
+                    .upsert(udid.to_string(), unified.clone());
+                return Ok(unified);
             }
         }
 
         let pairing = pair_device_interactive(&provider, &buid).await?;
         self.pairing_store.save(udid, pairing.clone()).await?;
-        provider.set_pairing_file(pairing);
-        let name = probe_unpaired_device_name(&provider)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "iPhone (USB)".to_string());
-        self.update_rusbmux_meta(device_id, name.clone(), DeviceTrustState::Trusted)
+        provider.set_pairing_file(pairing.clone());
+        let meta = match verify_pairing_session(&provider, &pairing).await {
+            Ok((meta, _)) => meta,
+            Err(_) => probe_unpaired_device_metadata(&provider)
+                .await
+                .unwrap_or_default(),
+        };
+        let unified = UnifiedDevice::from_usb_metadata(
+            device_id.to_string(),
+            udid.to_string(),
+            "iPhone (USB)",
+            DeviceTrustState::Trusted,
+            "Embedded rusbmux (WinUSB)",
+            meta,
+        );
+        self.update_rusbmux_meta(device_id, unified.name.clone(), DeviceTrustState::Trusted)
             .await;
+        self.metadata_cache
+            .lock()
+            .await
+            .upsert(udid.to_string(), unified.clone());
 
-        Ok(UnifiedDevice {
-            id: device_id.to_string(),
-            name,
-            connection_type: DeviceConnectionType::Usb,
-            trust_state: DeviceTrustState::Trusted,
-            udid: Some(udid.to_string()),
-            help_url: None,
-            detail: Some("Embedded rusbmux (WinUSB)".to_string()),
-        })
+        Ok(unified)
     }
 
     /// Creates an `IdeviceProvider` for `device_id` ready for AFC / HouseArrest / InstallationProxy.
@@ -329,7 +484,7 @@ impl UsbDeviceManager {
                 .await
                 .map_err(|e| map_idevice_error(&e))?;
             return Ok(Box::new(
-                dev.to_provider(UsbmuxdAddr::default(), "PhoneBridge"),
+                dev.to_provider(UsbmuxdAddr::default(), CLIENT_LABEL),
             ));
         }
 
@@ -340,7 +495,7 @@ impl UsbDeviceManager {
         };
 
         let buid = self.get_system_buid().await?;
-        let mut provider = RusbmuxProvider::new_from(shared, "PhoneBridge", Some(buid));
+        let mut provider = RusbmuxProvider::new_from(shared, CLIENT_LABEL, Some(buid));
         let pairing = self
             .pairing_store
             .load(udid)
@@ -350,7 +505,7 @@ impl UsbDeviceManager {
         Ok(Box::new(provider))
     }
 
-    async fn list_via_usbmuxd(&self) -> Vec<UnifiedDevice> {
+    async fn list_via_usbmuxd(&self, force_refresh: bool) -> Vec<UnifiedDevice> {
         let Ok(mut conn) = UsbmuxdConnection::default().await else {
             return Vec::new();
         };
@@ -358,61 +513,88 @@ impl UsbDeviceManager {
             return Vec::new();
         };
 
-        let mut list = Vec::new();
-        for dev in devices {
-            if dev.connection_type != Connection::Usb {
+        let usb_devices: Vec<_> = devices
+            .into_iter()
+            .filter(|dev| dev.connection_type == Connection::Usb)
+            .collect();
+
+        let attached_udids: HashSet<String> =
+            usb_devices.iter().map(|dev| dev.udid.clone()).collect();
+        self.metadata_cache
+            .lock()
+            .await
+            .retain_attached(&attached_udids);
+
+        let mut list = Vec::with_capacity(usb_devices.len());
+        for dev in usb_devices {
+            if let Some(cached) = self.metadata_cache.lock().await.get_fresh(
+                &dev.udid,
+                force_refresh,
+                DEVICE_CACHE_TTL,
+            ) {
+                list.push(cached);
                 continue;
             }
-            let provider = dev.to_provider(UsbmuxdAddr::default(), "PhoneBridge");
-            let pair_opt = conn.get_pair_record(&dev.udid).await.ok();
-            let cached_opt = if pair_opt.is_some() {
-                pair_opt
-            } else {
-                self.pairing_store.load(&dev.udid).await
+
+            let provider = dev.to_provider(UsbmuxdAddr::default(), CLIENT_LABEL);
+            let from_usbmuxd = conn.get_pair_record(&dev.udid).await.ok();
+            let came_from_local_store = from_usbmuxd.is_none();
+            let cached_opt = match from_usbmuxd {
+                Some(pair) => Some(pair),
+                None => self.pairing_store.load(&dev.udid).await,
             };
 
-            let (name, trust_state) = match cached_opt {
+            let (meta, trust_state, fallback_name) = match cached_opt {
                 Some(pairing) => match verify_pairing_session(&provider, &pairing).await {
-                    Ok((name, true)) => {
+                    Ok((meta, true)) => {
+                        if came_from_local_store {
+                            save_pair_record_to_usbmuxd(&mut conn, &dev.udid, &pairing).await;
+                        }
                         let _ = self.pairing_store.save(&dev.udid, pairing).await;
-                        (
-                            name.unwrap_or_else(|| "iPhone (USB)".to_string()),
-                            DeviceTrustState::Trusted,
-                        )
+                        (meta, DeviceTrustState::Trusted, "iPhone (USB)")
                     }
-                    Ok((name, false)) => (
-                        name.unwrap_or_else(|| "iPhone (USB)".to_string()),
-                        DeviceTrustState::TrustRequired,
+                    Ok((meta, false)) => (meta, DeviceTrustState::TrustRequired, "iPhone (USB)"),
+                    Err(AppError::DeviceLocked) => (
+                        LockdownDeviceMetadata::default(),
+                        DeviceTrustState::Locked,
+                        "iPhone (Locked)",
                     ),
-                    Err(AppError::DeviceLocked) => {
-                        ("iPhone (Locked)".to_string(), DeviceTrustState::Locked)
-                    }
-                    Err(_) => ("iPhone (USB)".to_string(), DeviceTrustState::TrustRequired),
+                    Err(_) => (
+                        LockdownDeviceMetadata::default(),
+                        DeviceTrustState::TrustRequired,
+                        "iPhone (USB)",
+                    ),
                 },
                 None => {
-                    let name = probe_unpaired_device_name(&provider)
+                    let meta = probe_unpaired_device_metadata(&provider)
                         .await
-                        .ok()
-                        .flatten()
-                        .unwrap_or_else(|| "iPhone (USB)".to_string());
-                    (name, DeviceTrustState::TrustRequired)
+                        .unwrap_or_default();
+                    (meta, DeviceTrustState::TrustRequired, "iPhone (USB)")
                 }
             };
 
-            list.push(UnifiedDevice {
-                id: format!("usb:{}", dev.udid),
-                name,
-                connection_type: DeviceConnectionType::Usb,
+            let unified = UnifiedDevice::from_usb_metadata(
+                format!("usb:{}", dev.udid),
+                dev.udid.clone(),
+                fallback_name,
                 trust_state,
-                udid: Some(dev.udid),
-                help_url: None,
-                detail: Some("usbmuxd (127.0.0.1:27015)".to_string()),
-            });
+                "usbmuxd (127.0.0.1:27015)",
+                meta,
+            );
+            self.metadata_cache
+                .lock()
+                .await
+                .upsert(dev.udid, unified.clone());
+            list.push(unified);
         }
         list
     }
 
-    async fn inspect_rusbmux_device(&self, key: &str) -> Option<UnifiedDevice> {
+    async fn inspect_rusbmux_device(
+        &self,
+        key: &str,
+        force_refresh: bool,
+    ) -> Option<UnifiedDevice> {
         let (shared, udid, cached_name, cached_trust) = {
             let guard = self.rusbmux_devices.lock().await;
             let managed = guard.get(key)?;
@@ -424,36 +606,49 @@ impl UsbDeviceManager {
             )
         };
 
-        let buid = self.get_system_buid().await.ok()?;
-        let provider = RusbmuxProvider::new_from(shared, "PhoneBridge", Some(buid));
+        if let Some(cached) =
+            self.metadata_cache
+                .lock()
+                .await
+                .get_fresh(&udid, force_refresh, DEVICE_CACHE_TTL)
+        {
+            return Some(cached);
+        }
 
-        let (name, trust_state) = if let Some(pairing) = self.pairing_store.load(&udid).await {
+        let buid = self.get_system_buid().await.ok()?;
+        let provider = RusbmuxProvider::new_from(shared, CLIENT_LABEL, Some(buid));
+
+        let (meta, trust_state) = if let Some(pairing) = self.pairing_store.load(&udid).await {
             match verify_pairing_session(&provider, &pairing).await {
-                Ok((name, true)) => (name.unwrap_or(cached_name), DeviceTrustState::Trusted),
-                Ok((name, false)) => (name.unwrap_or(cached_name), DeviceTrustState::TrustRequired),
-                Err(AppError::DeviceLocked) => (cached_name, DeviceTrustState::Locked),
-                Err(_) => (cached_name, cached_trust),
+                Ok((meta, true)) => (meta, DeviceTrustState::Trusted),
+                Ok((meta, false)) => (meta, DeviceTrustState::TrustRequired),
+                Err(AppError::DeviceLocked) => {
+                    (LockdownDeviceMetadata::default(), DeviceTrustState::Locked)
+                }
+                Err(_) => (LockdownDeviceMetadata::default(), cached_trust),
             }
         } else {
-            let name = probe_unpaired_device_name(&provider)
+            let meta = probe_unpaired_device_metadata(&provider)
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or(cached_name);
-            (name, DeviceTrustState::TrustRequired)
+                .unwrap_or_default();
+            (meta, DeviceTrustState::TrustRequired)
         };
 
-        self.update_rusbmux_meta(key, name.clone(), trust_state)
-            .await;
-        Some(UnifiedDevice {
-            id: key.to_string(),
-            name,
-            connection_type: DeviceConnectionType::Usb,
+        let unified = UnifiedDevice::from_usb_metadata(
+            key.to_string(),
+            udid.clone(),
+            &cached_name,
             trust_state,
-            udid: Some(udid),
-            help_url: None,
-            detail: Some("Embedded rusbmux (WinUSB)".to_string()),
-        })
+            "Embedded rusbmux (WinUSB)",
+            meta,
+        );
+        self.update_rusbmux_meta(key, unified.name.clone(), trust_state)
+            .await;
+        self.metadata_cache
+            .lock()
+            .await
+            .upsert(udid, unified.clone());
+        Some(unified)
     }
 
     async fn update_rusbmux_meta(&self, key: &str, name: String, trust_state: DeviceTrustState) {
@@ -475,6 +670,29 @@ impl UsbDeviceManager {
     }
 }
 
+async fn save_pair_record_to_usbmuxd(
+    conn: &mut UsbmuxdConnection,
+    udid: &str,
+    pairing: &PairingFile,
+) {
+    let Ok(xml) = pairing.clone().serialize() else {
+        warn!("failed to serialize pairing record for usbmuxd");
+        return;
+    };
+
+    if conn.save_pair_record(udid, xml.clone()).await.is_ok() {
+        return;
+    }
+
+    // Retry once on a fresh connection in case the prior usbmuxd socket closed while
+    // waiting for the user to tap "Trust This Computer" on the iPhone.
+    if let Ok(mut fresh_conn) = UsbmuxdConnection::default().await {
+        if let Err(err) = fresh_conn.save_pair_record(udid, xml).await {
+            warn!("usbmuxd SavePairRecord failed: {err}");
+        }
+    }
+}
+
 async fn is_usbmuxd_tcp_listening() -> bool {
     let addr = SocketAddr::V4(SocketAddrV4::new(
         Ipv4Addr::LOCALHOST,
@@ -484,4 +702,100 @@ async fn is_usbmuxd_tcp_listening() -> bool {
         tokio::time::timeout(Duration::from_millis(120), TcpStream::connect(addr)).await,
         Ok(Ok(_))
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_device(udid: &str, trust_state: DeviceTrustState) -> UnifiedDevice {
+        UnifiedDevice {
+            id: format!("usb:{udid}"),
+            name: "Alex's iPhone".to_string(),
+            connection_type: DeviceConnectionType::Usb,
+            trust_state,
+            udid: Some(udid.to_string()),
+            help_url: None,
+            detail: Some("usbmuxd (127.0.0.1:27015)".to_string()),
+            model_name: Some("iPhone 15 Pro".to_string()),
+            ios_version: Some("18.2".to_string()),
+            battery_percent: Some(92),
+            battery_charging: Some(true),
+            total_bytes: Some(256_000_000_000),
+            free_bytes: Some(120_000_000_000),
+        }
+    }
+
+    #[test]
+    fn metadata_cache_hits_trusted_bypasses_force_refresh_and_skips_untrusted() {
+        let mut cache = DeviceMetadataCache::default();
+        let trusted = sample_device("udid-1", DeviceTrustState::Trusted);
+        cache.upsert("udid-1".to_string(), trusted.clone());
+
+        // Within TTL and force_refresh=false -> cache hit
+        assert_eq!(
+            cache.get_fresh("udid-1", false, Duration::from_secs(15)),
+            Some(trusted.clone())
+        );
+
+        // force_refresh=true -> bypasses cache
+        assert_eq!(
+            cache.get_fresh("udid-1", true, Duration::from_secs(15)),
+            None
+        );
+
+        // Expired TTL -> cache miss
+        assert_eq!(cache.get_fresh("udid-1", false, Duration::ZERO), None);
+
+        // Untrusted / locked devices are never served from cache
+        let locked = sample_device("udid-2", DeviceTrustState::Locked);
+        cache.upsert("udid-2".to_string(), locked);
+        assert_eq!(
+            cache.get_fresh("udid-2", false, Duration::from_secs(15)),
+            None
+        );
+
+        // Explicit invalidation (e.g. pair_device) clears the entry
+        cache.invalidate("udid-1");
+        assert_eq!(
+            cache.get_fresh("udid-1", false, Duration::from_secs(15)),
+            None
+        );
+    }
+
+    #[test]
+    fn metadata_cache_prunes_detached_devices_immediately() {
+        let mut cache = DeviceMetadataCache::default();
+        cache.upsert(
+            "udid-keep".to_string(),
+            sample_device("udid-keep", DeviceTrustState::Trusted),
+        );
+        cache.upsert(
+            "udid-drop".to_string(),
+            sample_device("udid-drop", DeviceTrustState::Trusted),
+        );
+
+        let mut attached = HashSet::new();
+        attached.insert("udid-keep".to_string());
+        cache.retain_attached(&attached);
+
+        assert!(cache
+            .get_fresh("udid-keep", false, Duration::from_secs(15))
+            .is_some());
+        assert!(cache
+            .get_fresh("udid-drop", false, Duration::from_secs(15))
+            .is_none());
+    }
+
+    #[test]
+    fn unified_device_serializes_metadata_fields_in_camel_case() {
+        let dev = sample_device("udid-1", DeviceTrustState::Trusted);
+        let json = serde_json::to_value(&dev).unwrap();
+        assert_eq!(json["modelName"], "iPhone 15 Pro");
+        assert_eq!(json["iosVersion"], "18.2");
+        assert_eq!(json["batteryPercent"], 92);
+        assert_eq!(json["batteryCharging"], true);
+        assert_eq!(json["totalBytes"], 256_000_000_000u64);
+        assert_eq!(json["freeBytes"], 120_000_000_000u64);
+    }
 }

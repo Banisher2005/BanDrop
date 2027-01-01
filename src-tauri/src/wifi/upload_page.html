@@ -3,249 +3,1168 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>PhoneBridge Upload</title>
+  <title>BanDrop — Local Wi-Fi Transfer</title>
   <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; }
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-subtle: #f1f3f6;
+      --border: #e2e6ec;
+      --border-strong: #cbd2dc;
+      --text: #111827;
+      --text-secondary: #4b5563;
+      --text-muted: #5c6573;
+      --accent: #0f62fe;
+      --accent-solid: #0f62fe;
+      --accent-solid-hover: #004ad7;
+      --accent-soft: #ebf2ff;
+      --success: #15803d;
+      --success-soft: #eaf8ee;
+      --warn: #92400e;
+      --warn-soft: #fef4e6;
+      --danger: #b91c1c;
+      --danger-soft: #fdecec;
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --radius-pill: 999px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0e1116;
+        --surface: #161b22;
+        --surface-subtle: #1d232c;
+        --border: #2b3340;
+        --border-strong: #3d4859;
+        --text: #f0f4f8;
+        --text-secondary: #b4beca;
+        --text-muted: #8b96a5;
+        --accent: #60a5fa;
+        --accent-solid: #2563eb;
+        --accent-solid-hover: #1d4ed8;
+        --accent-soft: rgba(96, 165, 250, 0.16);
+        --success: #4ade80;
+        --success-soft: rgba(74, 222, 128, 0.14);
+        --warn: #fbbf24;
+        --warn-soft: rgba(251, 191, 36, 0.14);
+        --danger: #f87171;
+        --danger-soft: rgba(248, 113, 113, 0.15);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html {
+      background: var(--bg);
+      accent-color: var(--accent-solid);
+    }
+
+    ::selection {
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+
     body {
       margin: 0;
-      padding: 18px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      background: #0d1117;
-      color: #e6edf3;
+      min-height: 100vh;
+      min-height: 100dvh;
+      padding: max(20px, env(safe-area-inset-top)) 16px max(32px, env(safe-area-inset-bottom));
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 520px; margin: 0 auto; }
-    h1 { font-size: 1.4rem; margin: 0 0 6px; }
-    p.sub { margin: 0 0 18px; color: #8b949e; font-size: 0.92rem; }
-    .card {
-      background: #161b22;
-      border: 1px solid #30363d;
-      border-radius: 12px;
-      padding: 16px;
-      margin-bottom: 14px;
+
+    .wrap {
+      max-width: 520px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
     }
-    label { display: block; font-size: 0.85rem; color: #8b949e; margin-bottom: 6px; }
-    input[type="text"], input[type="password"] {
-      width: 100%;
-      padding: 11px 12px;
-      border-radius: 8px;
-      border: 1px solid #30363d;
-      background: #0d1117;
-      color: #e6edf3;
-      font-size: 1rem;
-      margin-bottom: 12px;
+
+    .header {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 4px 2px 2px;
     }
-    input[type="file"] {
-      width: 100%;
-      padding: 12px;
-      border-radius: 8px;
-      border: 1px dashed #388bfd;
-      background: rgba(56, 139, 253, 0.08);
-      color: #e6edf3;
-      margin-bottom: 12px;
+
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
     }
-    button {
-      width: 100%;
-      padding: 13px;
-      border: 0;
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-mark {
+      width: 34px;
+      height: 34px;
       border-radius: 10px;
-      background: #2f81f7;
-      color: #fff;
-      font-size: 1rem;
-      font-weight: 600;
+      background: var(--accent-solid);
+      color: #ffffff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
     }
-    button:disabled { opacity: 0.5; }
-    .item {
-      border-top: 1px solid #21262d;
-      padding-top: 10px;
-      margin-top: 10px;
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+    }
+
+    .sub {
+      margin: 0;
+      color: var(--text-secondary);
+      font-size: 0.92rem;
+      max-width: 44ch;
+    }
+
+    .conn-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: var(--radius-pill);
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .conn-badge[data-state="connected"] {
+      background: var(--success-soft);
+      border-color: transparent;
+      color: var(--success);
+    }
+
+    .conn-badge[data-state="error"] {
+      background: var(--danger-soft);
+      border-color: transparent;
+      color: var(--danger);
+    }
+
+    .conn-badge[data-state="needed"] {
+      background: var(--warn-soft);
+      border-color: transparent;
+      color: var(--warn);
+    }
+
+    .conn-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .picker-zone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 8px;
+      min-height: 132px;
+      padding: 22px 16px;
+      border-radius: var(--radius-md);
+      border: 1.5px dashed var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text);
+      cursor: pointer;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+
+    .picker-zone:hover,
+    .picker-zone.has-files {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .picker-input:focus-visible + .picker-zone {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .picker-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .picker-title {
+      font-size: 0.98rem;
+      font-weight: 650;
+      color: var(--text);
+    }
+
+    .picker-hint {
+      font-size: 0.83rem;
+      color: var(--text-secondary);
+      max-width: 34ch;
+    }
+
+    .selection-summary {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding-top: 2px;
+    }
+
+    .selection-summary[hidden] {
+      display: none;
+    }
+
+    .selection-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .text-btn {
+      appearance: none;
+      background: none;
+      border: 0;
+      padding: 4px 6px;
+      margin: -4px -6px;
+      font: inherit;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--accent);
+      cursor: pointer;
+      border-radius: 6px;
+    }
+
+    .text-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .selected-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-top: 1px solid var(--border);
+      max-height: 168px;
+      overflow-y: auto;
+    }
+
+    .selected-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.85rem;
+    }
+
+    .selected-name {
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .selected-size {
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .awake-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+
+    .awake-note[hidden] {
+      display: none;
+    }
+
+    .awake-note svg {
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .alert-box {
+      padding: 11px 13px;
+      border-radius: var(--radius-sm);
+      background: var(--danger-soft);
+      color: var(--danger);
+      font-size: 0.86rem;
+      line-height: 1.45;
+    }
+
+    .alert-box[hidden] {
+      display: none;
+    }
+
+    .primary-btn {
+      width: 100%;
+      min-height: 48px;
+      padding: 12px 16px;
+      border: 0;
+      border-radius: var(--radius-md);
+      background: var(--accent-solid);
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 1rem;
+      font-weight: 650;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      cursor: pointer;
+      transition: background-color 140ms ease, opacity 140ms ease, transform 120ms ease;
+    }
+
+    .primary-btn:hover:not(:disabled) {
+      background: var(--accent-solid-hover);
+    }
+
+    .primary-btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .primary-btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    .primary-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .field-label {
+      font-size: 0.82rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .field-input {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      caret-color: var(--accent);
+      font-family: inherit;
+      font-size: 16px;
+      line-height: 1.3;
+    }
+
+    .field-input:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+      border-color: var(--accent);
+    }
+
+    .field-input--mono {
+      font-family: var(--font-mono);
+      font-size: 15px;
+    }
+
+    .token-row {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .token-row .field-input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .secondary-btn {
+      padding: 0 14px;
+      min-height: 44px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .secondary-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .secondary-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .divider {
+      height: 1px;
+      background: var(--border);
+    }
+
+    .disclosure {
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+    }
+
+    .disclosure-summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .disclosure-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .disclosure-summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+      border-radius: 6px;
+    }
+
+    .disclosure-chevron {
+      transition: transform 160ms ease;
+      flex-shrink: 0;
+    }
+
+    .disclosure[open] .disclosure-chevron {
+      transform: rotate(180deg);
+    }
+
+    .disclosure-body {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .disclosure-help {
+      margin: 0;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      line-height: 1.45;
+    }
+
+    /* Transfer queue */
+    .queue-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .queue-title {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 650;
+      color: var(--text);
+    }
+
+    .queue-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .transfer-item {
+      border-top: 1px solid var(--border);
+      padding: 13px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .transfer-item:first-child {
+      border-top: 0;
+      padding-top: 2px;
+    }
+
+    .transfer-item:last-child {
+      padding-bottom: 0;
+    }
+
+    .transfer-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
       font-size: 0.9rem;
     }
-    .row { display: flex; justify-content: space-between; gap: 8px; }
-    .status { color: #8b949e; font-size: 0.82rem; margin-top: 4px; }
-    .ok { color: #3fb950; }
-    .err { color: #f85149; }
-    progress { width: 100%; height: 8px; margin-top: 6px; }
+
+    .transfer-name {
+      font-weight: 600;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .transfer-size {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .transfer-status {
+      font-size: 0.83rem;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.4;
+    }
+
+    .transfer-status.waiting {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .transfer-status.ok {
+      color: var(--success);
+      font-weight: 600;
+    }
+
+    .transfer-status.err {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 7px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-subtle);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      transition: width 140ms ease;
+    }
+
+    .progress-fill.waiting {
+      width: 35%;
+      animation: indeterminate 1.3s ease-in-out infinite;
+    }
+
+    .progress-fill.ok {
+      width: 100%;
+      background: var(--success);
+      animation: none;
+    }
+
+    .progress-fill.err {
+      background: var(--danger);
+      animation: none;
+    }
+
+    @keyframes indeterminate {
+      0% {
+        transform: translateX(-100%);
+      }
+      100% {
+        transform: translateX(300%);
+      }
+    }
+
+    .footer-note {
+      text-align: center;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      padding: 2px 8px;
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <h1>PhoneBridge</h1>
-    <p class="sub">Send files directly to your Windows PC over local Wi-Fi.</p>
+  <main class="wrap">
+    <header class="header">
+      <div class="header-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4" />
+              <path d="m7 9 5-5 5 5" />
+              <path d="M5 17v1.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V17" />
+            </svg>
+          </span>
+          <h1>BanDrop</h1>
+        </div>
+        <div id="connBadge" class="conn-badge" data-state="checking" role="status" aria-live="polite">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="connText">Checking PC…</span>
+        </div>
+      </div>
+      <p class="sub">Send directly to your Windows PC over local Wi-Fi.</p>
+    </header>
 
-    <div class="card">
-      <label for="deviceName">Device name shown on PC</label>
-      <input id="deviceName" type="text" value="iPhone (Safari)" maxlength="64" />
+    <section class="panel" aria-label="Send files to PC">
+      <div>
+        <input id="files" class="sr-only picker-input" type="file" multiple />
+        <label id="pickerZone" class="picker-zone" for="files">
+          <span class="picker-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 15V4" />
+              <path d="m7.5 8.5 4.5-4.5 4.5 4.5" />
+              <path d="M4 16.5v1.5A2 2 0 0 0 6 20h12a2 2 0 0 0 2-2v-1.5" />
+            </svg>
+          </span>
+          <span id="pickerTitle" class="picker-title">Choose photos, videos, or files</span>
+          <span class="picker-hint">Photo Library, iCloud Drive, Files app, Downloads, or Voice Memos</span>
+        </label>
+      </div>
 
-      <label for="token">Session token</label>
-      <input id="token" type="password" placeholder="Paste session token or scan QR" autocomplete="off" />
+      <div id="selectionSummary" class="selection-summary" hidden>
+        <div class="selection-bar">
+          <span id="selectionMeta">0 files selected</span>
+          <button id="clearBtn" type="button" class="text-btn">Clear</button>
+        </div>
+        <ul id="selectedList" class="selected-list"></ul>
+      </div>
 
-      <label for="files">Choose photos, videos, or files</label>
-      <input id="files" type="file" multiple />
+      <div id="awakeNote" class="awake-note" hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 8v4.5" />
+          <path d="M12 16h.01" />
+        </svg>
+        <span>Keep Safari open and your screen awake while sending large videos so iOS does not pause the transfer.</span>
+      </div>
 
-      <button id="sendBtn" type="button">Request Transfer</button>
-    </div>
+      <div id="formAlert" class="alert-box" role="alert" hidden></div>
 
-    <div id="queue" class="card" hidden>
-      <strong>Transfers</strong>
-      <div id="list"></div>
-    </div>
-  </div>
+      <button id="sendBtn" type="button" class="primary-btn" disabled>
+        <span>Send to PC</span>
+      </button>
+
+      <div class="divider" aria-hidden="true"></div>
+
+      <div class="field-group">
+        <label class="field-label" for="deviceName">Device name shown on PC</label>
+        <input id="deviceName" class="field-input" type="text" value="iPhone (Safari)" maxlength="64" autocomplete="off" />
+      </div>
+
+      <details id="manualTokenDetails" class="disclosure">
+        <summary class="disclosure-summary">
+          <span>Manual token</span>
+          <svg class="disclosure-chevron" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </summary>
+        <div class="disclosure-body">
+          <label class="field-label" for="token">Session token from BanDrop on PC</label>
+          <div class="token-row">
+            <input
+              id="token"
+              class="field-input field-input--mono"
+              type="password"
+              placeholder="Paste session token"
+              autocomplete="off"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+            />
+            <button id="verifyBtn" type="button" class="secondary-btn">Connect</button>
+          </div>
+          <p class="disclosure-help">
+            Scanning the QR code fills this automatically. Only enter a token manually if you typed the address yourself.
+          </p>
+        </div>
+      </details>
+    </section>
+
+    <section id="queue" class="panel" aria-label="Transfer progress" hidden>
+      <div class="queue-head">
+        <h2 class="queue-title">Transfers</h2>
+        <span id="queueCount" class="selected-size"></span>
+      </div>
+      <div id="list" class="queue-list"></div>
+    </section>
+
+    <footer class="footer-note">
+      Stays strictly on your local Wi-Fi — no cloud upload, every file requires PC approval.
+    </footer>
+  </main>
 
   <script>
-    const tokenInput = document.getElementById("token");
-    const deviceInput = document.getElementById("deviceName");
-    const filesInput = document.getElementById("files");
-    const sendBtn = document.getElementById("sendBtn");
-    const queueCard = document.getElementById("queue");
-    const listEl = document.getElementById("list");
+    (function () {
+      const tokenInput = document.getElementById("token");
+      const manualTokenDetails = document.getElementById("manualTokenDetails");
+      const verifyBtn = document.getElementById("verifyBtn");
+      const deviceInput = document.getElementById("deviceName");
+      const filesInput = document.getElementById("files");
+      const pickerZone = document.getElementById("pickerZone");
+      const pickerTitle = document.getElementById("pickerTitle");
+      const selectionSummary = document.getElementById("selectionSummary");
+      const selectionMeta = document.getElementById("selectionMeta");
+      const selectedList = document.getElementById("selectedList");
+      const clearBtn = document.getElementById("clearBtn");
+      const awakeNote = document.getElementById("awakeNote");
+      const formAlert = document.getElementById("formAlert");
+      const sendBtn = document.getElementById("sendBtn");
+      const queueCard = document.getElementById("queue");
+      const queueCount = document.getElementById("queueCount");
+      const listEl = document.getElementById("list");
+      const connBadge = document.getElementById("connBadge");
+      const connText = document.getElementById("connText");
 
-    const params = new URLSearchParams(window.location.search);
-    const urlToken = params.get("token");
-    if (urlToken) {
-      tokenInput.value = urlToken;
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
+      const LARGE_FILE_HINT_BYTES = 25 * 1024 * 1024;
+      let isSending = false;
+      let transferCounter = 0;
 
-    function fmtBytes(n) {
-      if (n < 1024) return n + " B";
-      if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
-      if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
-      return (n / 1073741824).toFixed(2) + " GB";
-    }
+      function fmtBytes(n) {
+        if (!Number.isFinite(n) || n < 0) return "0 B";
+        if (n < 1024) return n + " B";
+        if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+        if (n < 1073741824) return (n / 1048576).toFixed(1) + " MB";
+        return (n / 1073741824).toFixed(2) + " GB";
+      }
 
-    function addRow(file) {
-      queueCard.hidden = false;
-      const div = document.createElement("div");
-      div.className = "item";
-      const row = document.createElement("div");
-      row.className = "row";
-      const nameSpan = document.createElement("span");
-      nameSpan.textContent = file.name;
-      const sizeSpan = document.createElement("span");
-      sizeSpan.textContent = fmtBytes(file.size);
-      row.append(nameSpan, sizeSpan);
+      function setConnectionState(state, label) {
+        connBadge.dataset.state = state;
+        connText.textContent = label;
+      }
 
-      const status = document.createElement("div");
-      status.className = "status";
-      status.textContent = "Requesting PC approval...";
-
-      const bar = document.createElement("progress");
-      bar.max = 100;
-      bar.value = 0;
-
-      div.append(row, status, bar);
-      listEl.prepend(div);
-      return { status, bar };
-    }
-
-    async function waitForApproval(transferId, token, statusEl) {
-      while (true) {
-        const res = await fetch(`/api/v1/transfers/${encodeURIComponent(transferId)}/status`, {
-          headers: { "X-PhoneBridge-Token": token }
-        });
-        if (!res.ok) {
-          throw new Error(`Status check failed (${res.status})`);
-        }
-        const data = await res.json();
-        if (data.status === "queued" || data.status === "active") {
+      function showAlert(message) {
+        if (!message) {
+          formAlert.hidden = true;
+          formAlert.textContent = "";
           return;
         }
-        if (data.status === "cancelled" || data.status === "failed") {
-          throw new Error(data.error?.message || "Transfer was rejected on PC.");
-        }
-        statusEl.textContent = "Waiting for Accept on PC...";
-        await new Promise((r) => setTimeout(r, 700));
+        formAlert.textContent = message;
+        formAlert.hidden = false;
       }
-    }
 
-    function uploadFile(transferId, file, token, statusEl, barEl) {
-      return new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("PUT", `/api/v1/transfers/${encodeURIComponent(transferId)}/data`);
-        xhr.setRequestHeader("X-PhoneBridge-Token", token);
-        xhr.setRequestHeader("Content-Type", "application/octet-stream");
-        xhr.upload.onprogress = (evt) => {
-          if (evt.lengthComputable && evt.total > 0) {
-            const pct = Math.round((evt.loaded / evt.total) * 100);
-            barEl.value = pct;
-            statusEl.textContent = `Uploading ${pct}% (${fmtBytes(evt.loaded)} / ${fmtBytes(evt.total)})`;
+      async function pingServer(token) {
+        const clean = (token || "").trim();
+        if (!clean) {
+          setConnectionState("needed", "Token needed");
+          return false;
+        }
+        setConnectionState("checking", "Connecting…");
+        try {
+          const res = await fetch("/api/v1/ping", {
+            method: "GET",
+            headers: { "X-PhoneBridge-Token": clean }
+          });
+          if (res.ok) {
+            setConnectionState("connected", "Connected to PC");
+            showAlert("");
+            manualTokenDetails.open = false;
+            return true;
           }
-        };
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            barEl.value = 100;
-            statusEl.className = "status ok";
-            statusEl.textContent = "Saved to PC";
-            resolve();
-          } else {
-            let msg = `Upload failed (${xhr.status})`;
+          if (res.status === 401 || res.status === 403) {
+            setConnectionState("error", "Session expired");
+            showAlert("This session token is no longer valid. Scan the fresh QR code in BanDrop on your PC.");
+            manualTokenDetails.open = true;
+            return false;
+          }
+          setConnectionState("error", "PC unavailable");
+          showAlert("Could not verify connection to PC (" + res.status + ").");
+          return false;
+        } catch (_) {
+          setConnectionState("error", "PC unreachable");
+          showAlert("Could not reach BanDrop on your PC. Confirm both devices are on the same local Wi-Fi.");
+          return false;
+        }
+      }
+
+      function updateSelectionUI() {
+        const files = Array.from(filesInput.files || []);
+        selectedList.textContent = "";
+
+        if (!files.length) {
+          pickerZone.classList.remove("has-files");
+          pickerTitle.textContent = "Choose photos, videos, or files";
+          selectionSummary.hidden = true;
+          awakeNote.hidden = !isSending;
+          sendBtn.disabled = true;
+          sendBtn.textContent = "Send to PC";
+          return;
+        }
+
+        let totalBytes = 0;
+        let hasLargeFile = false;
+        for (const file of files) {
+          totalBytes += file.size;
+          if (file.size >= LARGE_FILE_HINT_BYTES) {
+            hasLargeFile = true;
+          }
+          const li = document.createElement("li");
+          li.className = "selected-item";
+
+          const nameSpan = document.createElement("span");
+          nameSpan.className = "selected-name";
+          nameSpan.textContent = file.name;
+
+          const sizeSpan = document.createElement("span");
+          sizeSpan.className = "selected-size";
+          sizeSpan.textContent = fmtBytes(file.size);
+
+          li.append(nameSpan, sizeSpan);
+          selectedList.append(li);
+        }
+
+        const countLabel = files.length === 1 ? "1 file" : files.length + " files";
+        pickerZone.classList.add("has-files");
+        pickerTitle.textContent = "Tap to change selection";
+        selectionMeta.textContent = countLabel + " selected · " + fmtBytes(totalBytes);
+        selectionSummary.hidden = false;
+        awakeNote.hidden = !(hasLargeFile || totalBytes >= LARGE_FILE_HINT_BYTES || isSending);
+        sendBtn.disabled = isSending;
+        sendBtn.textContent = isSending ? "Sending…" : "Send " + countLabel + " to PC";
+      }
+
+      function addTransferRow(file) {
+        queueCard.hidden = false;
+        transferCounter += 1;
+        queueCount.textContent = transferCounter === 1 ? "1 item" : transferCounter + " items";
+
+        const item = document.createElement("div");
+        item.className = "transfer-item";
+
+        const row = document.createElement("div");
+        row.className = "transfer-row";
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "transfer-name";
+        nameSpan.textContent = file.name;
+
+        const sizeSpan = document.createElement("span");
+        sizeSpan.className = "transfer-size";
+        sizeSpan.textContent = fmtBytes(file.size);
+
+        row.append(nameSpan, sizeSpan);
+
+        const status = document.createElement("div");
+        status.className = "transfer-status waiting";
+        status.textContent = "Requesting PC approval…";
+
+        const track = document.createElement("div");
+        track.className = "progress-track";
+        track.setAttribute("role", "progressbar");
+        track.setAttribute("aria-valuemin", "0");
+        track.setAttribute("aria-valuemax", "100");
+        track.setAttribute("aria-valuenow", "0");
+
+        const fill = document.createElement("div");
+        fill.className = "progress-fill waiting";
+        track.append(fill);
+
+        item.append(row, status, track);
+        listEl.prepend(item);
+
+        return { status, track, fill };
+      }
+
+      function setBarProgress(track, fill, pct, mode) {
+        fill.className = "progress-fill" + (mode ? " " + mode : "");
+        if (typeof pct === "number") {
+          const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+          fill.style.width = clamped + "%";
+          track.setAttribute("aria-valuenow", String(clamped));
+        } else {
+          fill.style.width = "";
+          track.removeAttribute("aria-valuenow");
+        }
+      }
+
+      async function parseErrorMessage(response, fallback) {
+        try {
+          const raw = await response.text();
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.message === "string" && parsed.message.trim()) {
+              return parsed.message;
+            }
+          }
+        } catch (_) {}
+        return fallback;
+      }
+
+      async function waitForApproval(transferId, token, statusEl, track, fill) {
+        while (true) {
+          const res = await fetch("/api/v1/transfers/" + encodeURIComponent(transferId) + "/status", {
+            headers: { "X-PhoneBridge-Token": token }
+          });
+          if (!res.ok) {
+            const msg = await parseErrorMessage(res, "Status check failed (" + res.status + ").");
+            throw new Error(msg);
+          }
+          const data = await res.json();
+          if (data.status === "queued" || data.status === "active") {
+            return "approved";
+          }
+          if (data.status === "completed") {
+            return "completed";
+          }
+          if (data.status === "cancelled" || data.status === "failed") {
+            throw new Error((data.error && data.error.message) || "Transfer was declined on PC.");
+          }
+          statusEl.className = "transfer-status waiting";
+          statusEl.textContent = "Waiting for you to click Save on PC…";
+          setBarProgress(track, fill, null, "waiting");
+          await new Promise((resolve) => setTimeout(resolve, 700));
+        }
+      }
+
+      function uploadFile(transferId, file, token, statusEl, track, fill) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("PUT", "/api/v1/transfers/" + encodeURIComponent(transferId) + "/data");
+          xhr.setRequestHeader("X-PhoneBridge-Token", token);
+          xhr.setRequestHeader("Content-Type", "application/octet-stream");
+
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable && evt.total > 0) {
+              const pct = Math.round((evt.loaded / evt.total) * 100);
+              setBarProgress(track, fill, pct, "");
+              statusEl.className = "transfer-status";
+              statusEl.textContent = "Uploading " + pct + "% · " + fmtBytes(evt.loaded) + " / " + fmtBytes(evt.total);
+            }
+          };
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              setBarProgress(track, fill, 100, "ok");
+              statusEl.className = "transfer-status ok";
+              statusEl.textContent = "Saved to PC";
+              resolve();
+              return;
+            }
+            let msg = "Upload failed (" + xhr.status + ").";
             try {
               const parsed = JSON.parse(xhr.responseText);
-              if (parsed?.message) msg = parsed.message;
+              if (parsed && typeof parsed.message === "string" && parsed.message.trim()) {
+                msg = parsed.message;
+              }
             } catch (_) {}
             reject(new Error(msg));
-          }
-        };
-        xhr.onerror = () => reject(new Error("Network error during upload."));
-        xhr.send(file);
-      });
-    }
+          };
 
-    async function sendOne(file, token, deviceName) {
-      const { status, bar } = addRow(file);
-      try {
-        const reqRes = await fetch("/api/v1/transfers/request", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-PhoneBridge-Token": token
-          },
-          body: JSON.stringify({
-            fileName: file.name,
-            sizeBytes: file.size,
-            deviceName
-          })
+          xhr.onerror = () => {
+            reject(new Error("Connection interrupted during upload. Keep Safari open and retry."));
+          };
+
+          xhr.onabort = () => {
+            reject(new Error("Upload was cancelled."));
+          };
+
+          xhr.send(file);
         });
-        if (!reqRes.ok) {
-          let msg = `Request failed (${reqRes.status})`;
-          try {
-            const parsed = JSON.parse(reqRes.responseText || await reqRes.text());
-            if (parsed?.message) msg = parsed.message;
-          } catch (_) {}
-          throw new Error(msg);
-        }
-        const { transferId } = await reqRes.json();
-        await waitForApproval(transferId, token, status);
-        status.textContent = "Approved — streaming to PC...";
-        await uploadFile(transferId, file, token, status, bar);
-      } catch (err) {
-        status.className = "status err";
-        status.textContent = err instanceof Error ? err.message : String(err);
       }
-    }
 
-    sendBtn.addEventListener("click", async () => {
-      const token = tokenInput.value.trim();
-      const deviceName = deviceInput.value.trim() || "iPhone (Safari)";
-      const files = Array.from(filesInput.files || []);
-      if (!token) {
-        alert("Enter the session token shown in PhoneBridge on your PC.");
-        return;
-      }
-      if (!files.length) {
-        alert("Choose at least one file to transfer.");
-        return;
-      }
-      sendBtn.disabled = true;
-      try {
-        for (const file of files) {
-          await sendOne(file, token, deviceName);
+      async function sendOne(file, token, deviceName) {
+        const { status, track, fill } = addTransferRow(file);
+        try {
+          const reqRes = await fetch("/api/v1/transfers/request", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-PhoneBridge-Token": token
+            },
+            body: JSON.stringify({
+              fileName: file.name,
+              sizeBytes: file.size,
+              deviceName: deviceName
+            })
+          });
+
+          if (!reqRes.ok) {
+            if (reqRes.status === 401) {
+              setConnectionState("error", "Session expired");
+              manualTokenDetails.open = true;
+            }
+            const msg = await parseErrorMessage(reqRes, "Transfer request failed (" + reqRes.status + ").");
+            throw new Error(msg);
+          }
+
+          const { transferId } = await reqRes.json();
+          const approvalOutcome = await waitForApproval(transferId, token, status, track, fill);
+          if (approvalOutcome === "completed") {
+            setBarProgress(track, fill, 100, "ok");
+            status.className = "transfer-status ok";
+            status.textContent = "Saved to PC";
+            return;
+          }
+
+          status.className = "transfer-status";
+          status.textContent = "Approved — sending to PC…";
+          setBarProgress(track, fill, 0, "");
+          await uploadFile(transferId, file, token, status, track, fill);
+        } catch (err) {
+          setBarProgress(track, fill, 100, "err");
+          status.className = "transfer-status err";
+          status.textContent = err instanceof Error ? err.message : String(err);
         }
-      } finally {
-        sendBtn.disabled = false;
       }
-    });
+
+      // Initialize token handling on page load
+      const params = new URLSearchParams(window.location.search);
+      const urlToken = (params.get("token") || "").trim();
+      if (urlToken) {
+        tokenInput.value = urlToken;
+        manualTokenDetails.open = false;
+        window.history.replaceState({}, document.title, window.location.pathname);
+        void pingServer(urlToken);
+      } else {
+        manualTokenDetails.open = true;
+        setConnectionState("needed", "Token needed");
+      }
+
+      verifyBtn.addEventListener("click", () => {
+        void pingServer(tokenInput.value);
+      });
+
+      tokenInput.addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter") {
+          evt.preventDefault();
+          void pingServer(tokenInput.value);
+        }
+      });
+
+      filesInput.addEventListener("change", () => {
+        showAlert("");
+        updateSelectionUI();
+      });
+
+      clearBtn.addEventListener("click", () => {
+        filesInput.value = "";
+        showAlert("");
+        updateSelectionUI();
+      });
+
+      sendBtn.addEventListener("click", async () => {
+        const token = tokenInput.value.trim();
+        const deviceName = deviceInput.value.trim() || "iPhone (Safari)";
+        const files = Array.from(filesInput.files || []);
+
+        if (!token) {
+          manualTokenDetails.open = true;
+          showAlert("Enter the session token shown in BanDrop on your PC, or scan the QR code.");
+          tokenInput.focus();
+          return;
+        }
+        if (!files.length) {
+          showAlert("Choose at least one photo, video, or file to send.");
+          return;
+        }
+
+        showAlert("");
+        isSending = true;
+        clearBtn.disabled = true;
+        awakeNote.hidden = false;
+        updateSelectionUI();
+
+        let wakeLock = null;
+        if ("wakeLock" in navigator && navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+          try {
+            wakeLock = await navigator.wakeLock.request("screen");
+          } catch (_) {}
+        }
+
+        try {
+          for (const file of files) {
+            await sendOne(file, token, deviceName);
+          }
+          filesInput.value = "";
+        } finally {
+          if (wakeLock && typeof wakeLock.release === "function") {
+            try {
+              await wakeLock.release();
+            } catch (_) {}
+          }
+          isSending = false;
+          clearBtn.disabled = false;
+          updateSelectionUI();
+        }
+      });
+    })();
   </script>
 </body>
 </html>

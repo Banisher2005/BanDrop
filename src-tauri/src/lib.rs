@@ -17,7 +17,7 @@ use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 use tracing::warn;
 
-/// Initializes and runs the PhoneBridge Tauri desktop application.
+/// Initializes and runs the BanDrop Tauri desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -38,7 +38,7 @@ pub fn run() {
             let fallback_downloads = app
                 .path()
                 .download_dir()
-                .map(|p| p.join("PhoneBridge"))
+                .map(|p| p.join("BanDrop"))
                 .unwrap_or_else(|_| default_download_dir());
 
             let store = LocalStore::new(&data_dir);
@@ -96,7 +96,9 @@ pub fn run() {
             commands::pair_usb_device,
             commands::list_usb_apps,
             commands::browse_afc,
+            commands::browse_usb_photos,
             commands::enqueue_usb_downloads,
+            commands::enqueue_usb_uploads,
             commands::start_wifi_server,
             commands::stop_wifi_server,
             commands::get_wifi_status,
@@ -108,7 +110,8 @@ pub fn run() {
             commands::clear_transfer_history,
             commands::get_settings,
             commands::update_settings,
+            commands::reveal_in_explorer,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running PhoneBridge Tauri application");
+        .expect("error while running BanDrop Tauri application");
 }

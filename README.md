@@ -1,52 +1,50 @@
-# PhoneBridge (`BanDrop`)
+# BanDrop
 
-PhoneBridge is a Windows 10/11 desktop application (Tauri 2 + Rust + React/TypeScript) that streams files directly from an iPhone to your PC over either:
+BanDrop is a Windows 10/11 desktop application (Tauri 2 + Rust + React/TypeScript) for fast, local, privacy-first file transfers between an iPhone and a Windows PC—no cloud relays, accounts, or browser extensions required.
 
-1. **Local Wi-Fi (Default path):** Embedded `axum` HTTP server + `mdns-sd` (`_phonebridge._tcp.local.`) with a mobile-friendly Safari upload page, QR code pairing, per-session token authentication, and explicit PC Accept/Reject prompts.
-2. **USB Cable (AFC):** Pure-Rust `rusbmux` + `idevice` (`lockdownd`, `com.apple.afc`, `com.apple.mobile.house_arrest`, `com.apple.mobile.installation_proxy`) with automatic fallback to `usbmuxd` TCP on `127.0.0.1:27015`.
+## Download & Install (All-in-One Windows Setup)
 
-PhoneBridge does **not** depend on iTunes, Apple's proprietary SDK, cloud relays, or paid services.
+Download the latest **`BanDrop_1.0.0_x64-setup.exe`** from the **[GitHub Releases](https://github.com/Banisher2005/BanDrop/releases)** page and run it.
 
----
+The single Setup `.exe` handles everything automatically so you don't need to search for separate downloads:
 
-## Windows Prerequisites
-
-- **OS:** Windows 10 or Windows 11 (x64) with Microsoft Edge WebView2 Runtime (pre-installed on Windows 11 and modern Windows 10).
-- **No Administrator Privileges Required:** Runs as a standard user.
-- **Wi-Fi Transfers:** Both PC and iPhone must be on the same local network. On first launch, allow PhoneBridge through **Windows Defender Firewall** on your **Private** network profile so your iPhone can reach the local HTTP port and mDNS (`UDP 5353`).
-- **Building from source:**
-  - Rust toolchain (`rustc` + `cargo`, tested on `1.100.0`)
-  - Node.js & npm (tested on `v24.22.0` / `npm 11.19.1`)
-  - Note: PhoneBridge configures `idevice` with `ring` instead of `aws-lc`, so `cmake` and `nasm` are **not** required to build on Windows.
+- **BanDrop Desktop App** (statically linked CRT—no separate Visual C++ Redistributable required) + Desktop & Start Menu shortcuts + clean Windows Uninstaller.
+- **Microsoft Edge WebView2 Runtime** (official bootstrapper embedded right inside Setup; skips instantly if already installed on Windows 11 / updated Windows 10).
+- **Apple USB Driver Check:** Automatically detects if Apple's USB service (`Apple Mobile Device Service`) is present on your PC; if missing, offers one-click automatic installation of Apple's official free **Apple Devices** app via Windows Package Manager / Microsoft Store so USB transfers work without manual searching.
+- **Local Wi-Fi Drop Ready:** Works out of the box with zero drivers required.
 
 ---
 
-## USB on Windows without iTunes
+## Transfer Modes
 
-Because PhoneBridge does not require iTunes or Apple Mobile Device Support, Windows does not ship a built-in user-space `usbmuxd` service:
+1. **USB Cable (Direct & Fastest):**
+   - **Photos & Videos (`iPhone → PC`):** Directly browses and streams Camera Roll originals (`/DCIM`) sorted newest-first in bounded 64 KiB chunks.
+   - **Documents & App Files (`iPhone ↔ PC`):** Bidirectional transfer with installed iOS apps that enable File Sharing (such as Chrome, VLC, Pages, Keynote, Documents). Files sent from PC appear immediately in your iPhone's **Files app → On My iPhone → `<App>`**.
+   - **All Media Folders:** Optional power-user view of `/var/mobile/Media` with folder-recursive downloads.
+   - Automatically uses `usbmuxd` (`127.0.0.1:27015`) when Apple Devices / iTunes USB service is installed, or pure-Rust embedded `rusbmux` (`nusb`/WinUSB) otherwise.
+2. **Wi-Fi Drop (No Cable):**
+   - Local `axum` HTTP server + `mdns-sd` (`_bandrop._tcp.local.`) with a scannable QR code and light/dark adaptive gzip-compressed Safari upload page.
+   - Works for *any* file on iPhone (Photos, iCloud Drive, Files app, Downloads, Voice Memos) with per-session 256-bit token authentication and explicit PC **Save to PC / Decline** approval.
 
-- **Primary mode (Embedded `rusbmux`):** PhoneBridge uses `rusbmux` (`nusb` / WinUSB) to communicate directly with the iPhone's USB multiplex interface (`VID 0x05AC`, interface class `0xFF`, subclass `0xFE`, protocol `0x02`).
-- **Windows WinUSB driver requirement:** Windows may bind a generic or incompatible driver to that composite interface when iTunes is absent. If PhoneBridge cannot claim the USB interface, it surfaces a distinct **`USB Driver Required`** state in the Devices list with a direct link to [Zadig](https://zadig.akeo.ie/) so you can bind **WinUSB** to the Apple Mobile Device USB interface (without affecting MTP/PTP camera mode if targeted only at the multiplex interface, though replacing drivers is an advanced Windows step).
-- **Automatic `usbmuxd` fallback:** If an external `usbmuxd` or standalone `rusbmux` service is already listening on `127.0.0.1:27015`, PhoneBridge automatically uses that TCP socket instead of opening raw USB bulk endpoints (avoiding exclusive-access conflicts).
-- **Trade-offs & why Wi-Fi is the default:** Wi-Fi requires zero driver setup, avoids Windows USB driver conflicts, and works out-of-the-box with iPhone Safari and the Camera QR scanner.
+## UI Overview
 
----
+- **Transfer:** Unified workspace combining USB iPhone browsing (with live model, iOS version, battery, and storage summary), bidirectional **Documents & App Files**, and **Wi-Fi Drop** QR receiver.
+- **Activity:** Live transfer queue with speeds, Pause/Resume/Cancel controls, direction badges, and one-click **Show in folder** for received files.
+- **How It Works:** Built-in guide explaining USB vs. Wi-Fi setup, honest iOS sandbox boundaries, privacy defaults, and troubleshooting.
+- **Settings:** Destination folder, Light / Dark / System theme, Wi-Fi auto-start, port (auto-restarts server on save), and mDNS toggle.
 
-## How to Run
+## Building from Source
 
 ```powershell
 # 1. Install frontend dependencies
 npm install
 
-# 2. Run PhoneBridge in desktop development mode
+# 2. Run in desktop development mode
 npm run tauri dev
 
-# 3. Build frontend + Rust binary for release verification
-npm run build
-cargo build --manifest-path src-tauri/Cargo.toml
+# 3. Build the production all-in-one Windows NSIS Setup installer
+npx tauri build --bundles nsis
 ```
-
----
 
 ## Verification Commands
 
@@ -57,21 +55,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run build
 ```
 
----
+## Architecture & Security
 
-## Architecture Highlights
-
-- **Bounded 64 KiB streaming:** Both USB (`AfcClient::open_owned`) and Wi-Fi (`axum` request body stream) copy strictly in 64 KiB (`STREAM_CHUNK_SIZE`) chunks. Whole files are never loaded into memory.
-- **Atomic `.part` writes:** Incoming files stream to `<filename>.part` (`create_new(true)`), flush/sync, and rename atomically on completion. Cancelled or failed transfers clean up `.part` files immediately.
-- **Path & auth protection:** Wi-Fi binds only to detected private/link-local LAN IPv4 addresses, validates a 256-bit `SessionToken` in constant time (`subtle`), enforces Accept/Reject before streaming body bytes, and rejects traversal/Windows-reserved filenames (`security::path_guard`).
-- **Privacy-first logs:** Full local paths, session tokens, and personal filenames are omitted from `tracing` logs by default. No telemetry.
-
----
-
-## Known Limitations of iPhone File Access
-
-- **Permitted AFC paths only:** Standard `com.apple.afc` is chrooted by iOS to `/var/mobile/Media` (e.g., `DCIM`, `Downloads`, `Recordings`). System partitions and private app data are inaccessible on non-jailbroken devices.
-- **App-shared `Documents`:** Browsing app files via `HouseArrest` (`VendDocuments`) only exposes apps whose `Info.plist` enables `UIFileSharingEnabled` or `LSSupportsOpeningDocumentsInPlace`.
-- **iCloud "Optimize iPhone Storage":** Photos/videos offloaded to iCloud may appear over AFC only as placeholders/thumbnails until downloaded on the iPhone.
-- **Trust & unlock required:** The iPhone must be unlocked and **"Trust This Computer"** accepted on-device before USB pairing/AFC works.
-- **iOS Safari backgrounding:** Long Wi-Fi uploads from iPhone Safari may pause if the phone screen locks or Safari is backgrounded mid-transfer.
+- **Bounded 64 KiB streaming:** All USB downloads, USB uploads, and Wi-Fi uploads stream in fixed 64 KiB chunks (`STREAM_CHUNK_SIZE`)—whole files are never loaded into memory.
+- **Atomic `.part` writes:** Incoming files stream to `<filename>.part` (`create_new(true)`), flush/sync, and rename atomically on completion; cancelled or failed transfers delete `.part` immediately.
+- **Strict path & auth guards:** Wi-Fi binds strictly to private/link-local LAN IPv4 addresses, validates session tokens in constant time (`subtle`), enforces Accept/Reject before accepting upload bytes, and sanitizes filenames via `security::path_guard`.
+- **No telemetry:** Zero cloud calls, zero analytics, privacy-safe logging, and no administrator privileges required.

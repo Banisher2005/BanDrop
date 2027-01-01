@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "PhoneBridge",
-  "version": "0.1.0",
+  "productName": "BanDrop",
+  "version": "1.0.0",
   "identifier": "com.bandrop.phonebridge",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,11 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "PhoneBridge",
-        "width": 1180,
-        "height": 760,
-        "minWidth": 900,
-        "minHeight": 600,
+        "title": "BanDrop",
+        "width": 1200,
+        "height": 780,
+        "minWidth": 880,
+        "minHeight": 580,
         "resizable": true,
         "center": true
       }
@@ -27,12 +27,28 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "Banisher2005",
+    "shortDescription": "Direct iPhone to Windows file transfer over USB and local Wi-Fi.",
+    "longDescription": "Stream photos, videos, and documents directly between an iPhone and Windows PC over USB cable or local Wi-Fi with zero cloud storage.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "./nsis/hooks.nsh"
+      }
+    }
   }
 }

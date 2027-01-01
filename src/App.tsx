@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, asUiError } from "./api/tauri";
+import { DockedTransferBar } from "./components/DockedTransferBar";
+import { IncomingTransferBanner } from "./components/IncomingTransferBanner";
 import { Sidebar, type NavTab } from "./components/Sidebar";
-import { TransferRequestModal } from "./components/TransferRequestModal";
-import { BrowsePage } from "./pages/BrowsePage";
-import { DevicesPage } from "./pages/DevicesPage";
+import { Toast, type ToastMessage } from "./components/Toast";
+import { ActivityPage } from "./pages/ActivityPage";
+import { HowItWorksPage } from "./pages/HowItWorksPage";
 import { SettingsPage } from "./pages/SettingsPage";
-import { TransfersPage } from "./pages/TransfersPage";
+import { TransferPage } from "./pages/TransferPage";
 import type {
   AppSettings,
+  SharedApp,
+  ThemePreference,
   TransferRecord,
   UiError,
   UnifiedDevice,
@@ -17,14 +21,34 @@ import type {
 const DEFAULT_WIFI_STATUS: WifiServerStatus = {
   running: false,
   port: 0,
-  firewallHint: "Start the Wi-Fi receiver to generate a local URL and QR code.",
+  firewallHint: "Start Wi-Fi Drop to generate a local link and QR code.",
 };
+
+function readCachedTheme(): ThemePreference {
+  try {
+    const raw = localStorage.getItem("bandrop-theme");
+    if (raw === "light" || raw === "dark" || raw === "system") return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return "light";
+}
+
+function resolveTheme(pref: ThemePreference): "light" | "dark" {
+  if (pref === "system") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+  return pref;
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   downloadDir: "",
   wifiPort: 8765,
   wifiAutoStart: true,
   mdnsEnabled: true,
+  theme: readCachedTheme(),
 };
 
 function upsertTransfer(list: TransferRecord[], item: TransferRecord): TransferRecord[] {
@@ -34,28 +58,93 @@ function upsertTransfer(list: TransferRecord[], item: TransferRecord): TransferR
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>("devices");
+  const [activeTab, setActiveTab] = useState<NavTab>("transfer");
   const [devices, setDevices] = useState<UnifiedDevice[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const [selectedUsbId, setSelectedUsbId] = useState<string | null>(null);
+  const [sharedApps, setSharedApps] = useState<SharedApp[]>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
   const [wifiStatus, setWifiStatus] = useState<WifiServerStatus>(DEFAULT_WIFI_STATUS);
+  const [togglingWifi, setTogglingWifi] = useState(false);
   const [transfers, setTransfers] = useState<TransferRecord[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [previewTheme, setPreviewTheme] = useState<ThemePreference>(DEFAULT_SETTINGS.theme);
+  const [resolvedTheme, setResolvedTheme] = useState<"light" | "dark">(() =>
+    resolveTheme(DEFAULT_SETTINGS.theme)
+  );
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [bannerError, setBannerError] = useState<UiError | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
 
-  const refreshAll = useCallback(async () => {
+  const toastTimerRef = useRef<number | null>(null);
+
+  const notify = useCallback((text: string) => {
+    setToast({ id: Date.now(), text });
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  // Apply theme to document root & follow OS preference if "system"
+  useEffect(() => {
+    const apply = () => {
+      const nextResolved = resolveTheme(previewTheme);
+      setResolvedTheme(nextResolved);
+      document.documentElement.setAttribute("data-theme", nextResolved);
+      try {
+        localStorage.setItem("bandrop-theme", previewTheme);
+      } catch {
+        // Ignore storage errors
+      }
+    };
+
+    apply();
+
+    if (previewTheme !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => apply();
+    mq.addEventListener("change", listener);
+    return () => mq.removeEventListener("change", listener);
+  }, [previewTheme]);
+
+  const refreshInitial = useCallback(async () => {
     setLoadingDevices(true);
     try {
       const [devs, wifi, xfers, cfg] = await Promise.all([
-        api.listDevices(),
+        api.listDevices(false),
         api.getWifiStatus(),
         api.listTransfers(),
         api.getSettings(),
       ]);
+      const normalizedSettings: AppSettings = {
+        ...cfg,
+        theme: cfg.theme ?? "light",
+      };
       setDevices(devs);
       setWifiStatus(wifi);
       setTransfers(xfers);
-      setSettings(cfg);
+      setSettings(normalizedSettings);
+      setPreviewTheme(normalizedSettings.theme);
+    } catch (err) {
+      setBannerError(asUiError(err));
+    } finally {
+      setLoadingDevices(false);
+    }
+  }, []);
+
+  const handleRefreshDevices = useCallback(async () => {
+    setLoadingDevices(true);
+    setBannerError(null);
+    try {
+      const [devs, wifi] = await Promise.all([
+        api.listDevices(true),
+        api.getWifiStatus(),
+      ]);
+      setDevices(devs);
+      setWifiStatus(wifi);
     } catch (err) {
       setBannerError(asUiError(err));
     } finally {
@@ -64,32 +153,92 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void refreshAll();
+    void refreshInitial();
     let unlisten: (() => void) | undefined;
 
-    void api.onTransferUpdated((record) => {
-      setTransfers((prev) => upsertTransfer(prev, record));
-    }).then((fn) => {
-      unlisten = fn;
-    });
+    void api
+      .onTransferUpdated((record) => {
+        setTransfers((prev) => upsertTransfer(prev, record));
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
 
-    const interval = setInterval(() => {
-      void api.listDevices().then(setDevices).catch(() => {});
-      void api.getWifiStatus().then(setWifiStatus).catch(() => {});
+    const interval = window.setInterval(() => {
+      void api
+        .listDevices(false)
+        .then((next) => {
+          setDevices((prev) =>
+            JSON.stringify(prev) === JSON.stringify(next) ? prev : next
+          );
+        })
+        .catch(() => {});
+      void api
+        .getWifiStatus()
+        .then((next) => {
+          setWifiStatus((prev) =>
+            JSON.stringify(prev) === JSON.stringify(next) ? prev : next
+          );
+        })
+        .catch(() => {});
     }, 3000);
 
     return () => {
-      clearInterval(interval);
+      window.clearInterval(interval);
       if (unlisten) unlisten();
     };
-  }, [refreshAll]);
+  }, [refreshInitial]);
+
+  const trustedUsbDevices = useMemo(
+    () =>
+      devices.filter(
+        (d) => d.connectionType === "usb" && d.trustState === "trusted"
+      ),
+    [devices]
+  );
+
+  const activeTrustedUsb = useMemo(
+    () =>
+      trustedUsbDevices.find((d) => d.id === selectedUsbId) ??
+      trustedUsbDevices[0] ??
+      null,
+    [trustedUsbDevices, selectedUsbId]
+  );
+
+  useEffect(() => {
+    if (activeTrustedUsb && activeTrustedUsb.id !== selectedUsbId) {
+      setSelectedUsbId(activeTrustedUsb.id);
+    } else if (!activeTrustedUsb && selectedUsbId !== null) {
+      setSelectedUsbId(null);
+    }
+  }, [activeTrustedUsb, selectedUsbId]);
+
+  const loadSharedApps = useCallback(async (deviceId: string) => {
+    setLoadingApps(true);
+    try {
+      const list = await api.listUsbApps(deviceId);
+      setSharedApps(list);
+    } catch {
+      setSharedApps([]);
+    } finally {
+      setLoadingApps(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeTrustedUsb) {
+      setSharedApps([]);
+      return;
+    }
+    void loadSharedApps(activeTrustedUsb.id);
+  }, [activeTrustedUsb?.id, loadSharedApps]);
 
   const pendingTransfers = useMemo(
     () => transfers.filter((t) => t.status === "pendingApproval"),
     [transfers]
   );
 
-  const activeTransferCount = useMemo(
+  const liveQueueCount = useMemo(
     () =>
       transfers.filter(
         (t) => t.status === "queued" || t.status === "active" || t.status === "paused"
@@ -97,8 +246,21 @@ export default function App() {
     [transfers]
   );
 
+  const completedSendCount = useMemo(
+    () =>
+      transfers.filter(
+        (t) => t.direction === "send" && t.status === "completed"
+      ).length,
+    [transfers]
+  );
+
+  const showDockedBar =
+    activeTab !== "activity" &&
+    transfers.some((t) => t.status === "active" || t.status === "queued");
+
   const handleToggleWifi = async () => {
     setBannerError(null);
+    setTogglingWifi(true);
     try {
       const next = wifiStatus.running
         ? await api.stopWifiServer()
@@ -106,6 +268,8 @@ export default function App() {
       setWifiStatus(next);
     } catch (err) {
       setBannerError(asUiError(err));
+    } finally {
+      setTogglingWifi(false);
     }
   };
 
@@ -113,16 +277,12 @@ export default function App() {
     setBannerError(null);
     try {
       await api.pairUsbDevice(deviceId);
-      const devs = await api.listDevices();
+      const devs = await api.listDevices(true);
       setDevices(devs);
+      notify("iPhone paired over USB");
     } catch (err) {
       setBannerError(asUiError(err));
     }
-  };
-
-  const handleBrowseDevice = (deviceId: string) => {
-    setSelectedDeviceId(deviceId);
-    setActiveTab("browse");
   };
 
   const handleRespondWifi = async (transferId: string, accept: boolean) => {
@@ -130,6 +290,7 @@ export default function App() {
     try {
       const updated = await api.respondWifiTransfer(transferId, accept);
       setTransfers((prev) => upsertTransfer(prev, updated));
+      notify(accept ? `Saving "${updated.fileName}" to PC` : "Transfer declined");
     } catch (err) {
       setBannerError(asUiError(err));
     }
@@ -167,6 +328,7 @@ export default function App() {
       await api.clearTransferHistory();
       const xfers = await api.listTransfers();
       setTransfers(xfers);
+      notify("Cleared completed transfers");
     } catch (err) {
       setBannerError(asUiError(err));
     }
@@ -176,87 +338,160 @@ export default function App() {
     setBannerError(null);
     try {
       const saved = await api.updateSettings(next);
-      setSettings(saved);
+      const normalized: AppSettings = { ...saved, theme: saved.theme ?? next.theme };
+      setSettings(normalized);
+      setPreviewTheme(normalized.theme);
+      const wifi = await api.getWifiStatus().catch(() => null);
+      if (wifi) setWifiStatus(wifi);
+    } catch (err) {
+      setBannerError(asUiError(err));
+      throw err;
+    }
+  };
+
+  const handleToggleSidebarTheme = () => {
+    const nextTheme: ThemePreference = resolvedTheme === "light" ? "dark" : "light";
+    setPreviewTheme(nextTheme);
+    const updated: AppSettings = { ...settings, theme: nextTheme };
+    setSettings(updated);
+    void api.updateSettings(updated).catch(() => {});
+  };
+
+  const handleChangeDownloadDir = async () => {
+    try {
+      const chosen = await api.pickFolder(settings.downloadDir || undefined);
+      if (!chosen || chosen === settings.downloadDir) return;
+      const saved = await api.updateSettings({ ...settings, downloadDir: chosen });
+      setSettings({ ...saved, theme: saved.theme ?? settings.theme });
+      notify("Download folder updated");
+    } catch (err) {
+      setBannerError(asUiError(err));
+    }
+  };
+
+  const handleRevealPath = async (path: string) => {
+    if (!path) return;
+    try {
+      await api.revealInExplorer(path);
     } catch (err) {
       setBannerError(asUiError(err));
     }
   };
 
   return (
-    <div className="layout">
+    <div className="app-shell">
       <Sidebar
         activeTab={activeTab}
         onSelect={setActiveTab}
-        activeTransferCount={activeTransferCount}
-        pendingCount={pendingTransfers.length}
+        activityBadgeCount={liveQueueCount + pendingTransfers.length}
+        usbConnected={Boolean(activeTrustedUsb)}
         wifiRunning={wifiStatus.running}
+        resolvedTheme={resolvedTheme}
+        onToggleTheme={handleToggleSidebarTheme}
       />
 
-      <main className="content">
-        <TransferRequestModal
-          pending={pendingTransfers}
-          onRespond={(id, accept) => void handleRespondWifi(id, accept)}
-        />
+      <div className="main-column">
+        <main className={`content ${showDockedBar ? "has-dock" : ""}`}>
+          <div className="content-inner">
+            <IncomingTransferBanner
+              pending={pendingTransfers}
+              onRespond={(id, accept) => void handleRespondWifi(id, accept)}
+            />
 
-        {bannerError && (
-          <div className="error-box banner">
-            <div>
-              <strong>{bannerError.code}:</strong> {bannerError.message}
-              {bannerError.helpUrl && (
+            {bannerError && (
+              <div className="global-error" role="alert">
                 <div>
-                  <a href={bannerError.helpUrl} target="_blank" rel="noreferrer">
-                    {bannerError.helpUrl}
-                  </a>
+                  <strong>{bannerError.code}:</strong> {bannerError.message}
+                  {bannerError.helpUrl && (
+                    <div className="global-error-link">
+                      <a href={bannerError.helpUrl} target="_blank" rel="noreferrer">
+                        {bannerError.helpUrl}
+                      </a>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-            <button
-              type="button"
-              className="btn small"
-              onClick={() => setBannerError(null)}
-            >
-              Dismiss
-            </button>
+                <button
+                  type="button"
+                  className="btn tiny"
+                  onClick={() => setBannerError(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {activeTab === "transfer" && (
+              <TransferPage
+                devices={devices}
+                selectedUsbId={selectedUsbId}
+                onSelectUsbId={setSelectedUsbId}
+                sharedApps={sharedApps}
+                loadingApps={loadingApps}
+                onRefreshApps={() => {
+                  if (activeTrustedUsb) void loadSharedApps(activeTrustedUsb.id);
+                }}
+                wifiStatus={wifiStatus}
+                togglingWifi={togglingWifi}
+                loadingDevices={loadingDevices}
+                downloadDir={settings.downloadDir}
+                completedSendCount={completedSendCount}
+                onRefreshDevices={() => void handleRefreshDevices()}
+                onPairUsb={handlePairUsb}
+                onToggleWifi={() => void handleToggleWifi()}
+                onChangeDownloadDir={() => void handleChangeDownloadDir()}
+                onOpenDownloadDir={() => void handleRevealPath(settings.downloadDir)}
+                onOpenHowItWorks={() => setActiveTab("how-it-works")}
+                onNotify={notify}
+              />
+            )}
+
+            {activeTab === "activity" && (
+              <ActivityPage
+                transfers={transfers}
+                onPause={(id) => void handlePause(id)}
+                onResume={(id) => void handleResume(id)}
+                onCancel={(id) => void handleCancel(id)}
+                onClearHistory={() => void handleClearHistory()}
+                onRevealFile={(path) => void handleRevealPath(path)}
+                onGoToTransfer={() => setActiveTab("transfer")}
+              />
+            )}
+
+            {activeTab === "how-it-works" && (
+              <HowItWorksPage
+                usbConnected={Boolean(activeTrustedUsb)}
+                usbDeviceName={activeTrustedUsb?.name ?? null}
+                sharedAppNames={sharedApps.map((a) => a.name)}
+                wifiRunning={wifiStatus.running}
+                onGoToTransfer={() => setActiveTab("transfer")}
+              />
+            )}
+
+            {activeTab === "settings" && (
+              <SettingsPage
+                settings={settings}
+                previewTheme={previewTheme}
+                onSave={handleSaveSettings}
+                onChangeThemeImmediate={(theme) => setPreviewTheme(theme)}
+                onOpenFolder={(path) => void handleRevealPath(path)}
+              />
+            )}
           </div>
-        )}
+        </main>
 
-        {activeTab === "devices" && (
-          <DevicesPage
-            devices={devices}
-            wifiStatus={wifiStatus}
-            loading={loadingDevices}
-            onRefresh={() => void refreshAll()}
-            onPairUsb={(id) => void handlePairUsb(id)}
-            onBrowseDevice={handleBrowseDevice}
-            onToggleWifi={() => void handleToggleWifi()}
-          />
-        )}
-
-        {activeTab === "browse" && (
-          <BrowsePage
-            devices={devices}
-            selectedDeviceId={selectedDeviceId}
-            defaultDownloadDir={settings.downloadDir}
-            onSelectDevice={setSelectedDeviceId}
-            onQueuedDownloads={() => setActiveTab("transfers")}
-          />
-        )}
-
-        {activeTab === "transfers" && (
-          <TransfersPage
+        {showDockedBar && (
+          <DockedTransferBar
             transfers={transfers}
-            onRespondWifi={(id, accept) => void handleRespondWifi(id, accept)}
-            onPause={(id) => void handlePause(id)}
-            onResume={(id) => void handleResume(id)}
-            onCancel={(id) => void handleCancel(id)}
-            onClearHistory={() => void handleClearHistory()}
+            onViewActivity={() => setActiveTab("activity")}
           />
         )}
 
-        {activeTab === "settings" && (
-          <SettingsPage settings={settings} onSave={handleSaveSettings} />
-        )}
-      </main>
+        <Toast
+          toast={toast}
+          hasDockedBar={showDockedBar}
+          onDismiss={() => setToast(null)}
+        />
+      </div>
     </div>
   );
 }

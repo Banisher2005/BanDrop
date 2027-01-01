@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Default PhoneBridge window and file dialog permissions","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}
+{"default":{"identifier":"default","description":"Default BanDrop window and file dialog permissions","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}

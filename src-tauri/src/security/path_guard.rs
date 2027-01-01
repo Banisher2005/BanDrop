@@ -9,7 +9,10 @@ pub enum AfcScope {
     /// Standard Apple File Conduit chroot (`/var/mobile/Media`).
     Media,
     /// App-shared `Documents` via `com.apple.mobile.house_arrest` (`VendDocuments`).
-    AppDocuments { bundle_id: String },
+    AppDocuments {
+        #[serde(rename = "bundleId", alias = "bundle_id")]
+        bundle_id: String,
+    },
 }
 
 const MEDIA_PREFIX: &str = "/var/mobile/Media";
@@ -203,6 +206,49 @@ pub fn resolve_safe_destination(base_dir: &Path, raw_filename: &str) -> Result<P
     Ok(candidate)
 }
 
+/// Resolves a nested destination subdirectory strictly inside `base_dir`,
+/// validating every path component with [`sanitize_filename`].
+pub fn resolve_safe_subdir(
+    base_dir: &Path,
+    relative_components: &[String],
+) -> Result<PathBuf, AppError> {
+    if base_dir.as_os_str().is_empty() {
+        return Err(AppError::UnsupportedPath);
+    }
+
+    let mut current = base_dir.to_path_buf();
+    for raw_component in relative_components {
+        let clean = sanitize_filename(raw_component)?;
+        let next = current.join(&clean);
+        if next.parent() != Some(current.as_path()) {
+            return Err(AppError::UnsupportedPath);
+        }
+        current = next;
+    }
+
+    if !current.starts_with(base_dir) {
+        return Err(AppError::UnsupportedPath);
+    }
+
+    Ok(current)
+}
+
+/// Formats a numbered collision-avoidance filename (e.g., `photo (1).jpg` or `notes (2)`).
+#[must_use]
+pub fn format_numbered_filename(clean_name: &str, index: u32) -> String {
+    let path_ref = Path::new(clean_name);
+    let stem = path_ref
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(clean_name);
+    let ext = path_ref.extension().and_then(|e| e.to_str());
+
+    match ext {
+        Some(ext) => format!("{stem} ({index}).{ext}"),
+        None => format!("{stem} ({index})"),
+    }
+}
+
 /// Picks a non-colliding destination path inside `base_dir` (e.g., `photo (1).jpg`).
 pub fn resolve_unique_destination(
     base_dir: &Path,
@@ -214,18 +260,8 @@ pub fn resolve_unique_destination(
     }
 
     let clean = sanitize_filename(raw_filename)?;
-    let path_ref = Path::new(&clean);
-    let stem = path_ref
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&clean);
-    let ext = path_ref.extension().and_then(|e| e.to_str());
-
     for index in 1..=9999u32 {
-        let numbered = match ext {
-            Some(ext) => format!("{stem} ({index}).{ext}"),
-            None => format!("{stem} ({index})"),
-        };
+        let numbered = format_numbered_filename(&clean, index);
         let candidate = resolve_safe_destination(base_dir, &numbered)?;
         if !candidate.exists() && !part_path_for(&candidate).exists() {
             return Ok(candidate);
@@ -361,5 +397,64 @@ mod tests {
         std::fs::write(&first, b"done").unwrap();
         let second = resolve_unique_destination(temp.path(), "video.mov").unwrap();
         assert_eq!(second, temp.path().join("video (1).mov"));
+    }
+
+    #[test]
+    fn resolves_safe_nested_subdirs_and_blocks_traversal() {
+        let temp = tempfile::tempdir().unwrap();
+        let nested = resolve_safe_subdir(
+            temp.path(),
+            &["100APPLE".to_string(), "Favorites".to_string()],
+        )
+        .unwrap();
+        assert_eq!(nested, temp.path().join("100APPLE").join("Favorites"));
+
+        let same = resolve_safe_subdir(temp.path(), &[]).unwrap();
+        assert_eq!(same, temp.path());
+
+        assert_eq!(
+            resolve_safe_subdir(temp.path(), &["..".to_string(), "evil".to_string()]),
+            Err(AppError::UnsupportedPath)
+        );
+        assert_eq!(
+            resolve_safe_subdir(temp.path(), &["CON".to_string()]),
+            Err(AppError::UnsupportedPath)
+        );
+    }
+
+    #[test]
+    fn formats_numbered_filenames_with_and_without_extension() {
+        assert_eq!(format_numbered_filename("photo.heic", 1), "photo (1).heic");
+        assert_eq!(format_numbered_filename("README", 2), "README (2)");
+    }
+
+    #[test]
+    fn serializes_and_deserializes_afc_scope_with_camel_case_bundle_id() {
+        let scope = AfcScope::AppDocuments {
+            bundle_id: "org.videolan.vlc-ios".to_string(),
+        };
+        let json = serde_json::to_value(&scope).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "kind": "appDocuments",
+                "bundleId": "org.videolan.vlc-ios"
+            })
+        );
+
+        let from_camel: AfcScope =
+            serde_json::from_str(r#"{"kind":"appDocuments","bundleId":"com.apple.Pages"}"#)
+                .unwrap();
+        assert_eq!(
+            from_camel,
+            AfcScope::AppDocuments {
+                bundle_id: "com.apple.Pages".to_string()
+            }
+        );
+
+        let from_snake: AfcScope =
+            serde_json::from_str(r#"{"kind":"appDocuments","bundle_id":"com.apple.Pages"}"#)
+                .unwrap();
+        assert_eq!(from_snake, from_camel);
     }
 }

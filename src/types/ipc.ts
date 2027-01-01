@@ -22,6 +22,12 @@ export interface UnifiedDevice {
   udid?: string | null;
   helpUrl?: string | null;
   detail?: string | null;
+  modelName?: string | null;
+  iosVersion?: string | null;
+  batteryPercent?: number | null;
+  batteryCharging?: boolean | null;
+  totalBytes?: number | null;
+  freeBytes?: number | null;
 }
 
 export interface SharedApp {
@@ -54,6 +60,8 @@ export interface WifiServerStatus {
 
 export type TransferTransport = "usb" | "wifi";
 
+export type TransferDirection = "receive" | "send";
+
 export type TransferStatus =
   | "pendingApproval"
   | "queued"
@@ -66,6 +74,7 @@ export type TransferStatus =
 export interface TransferRecord {
   id: string;
   transport: TransferTransport;
+  direction: TransferDirection;
   deviceId: string;
   deviceName: string;
   fileName: string;
@@ -79,9 +88,12 @@ export interface TransferRecord {
   updatedAtMs: number;
 }
 
+export type ThemePreference = "light" | "dark" | "system";
+
 export interface AppSettings {
   downloadDir: string;
   wifiPort: number;
   wifiAutoStart: boolean;
   mdnsEnabled: boolean;
+  theme: ThemePreference;
 }

@@ -24,13 +24,16 @@ export function asUiError(err: unknown): UiError {
 }
 
 export const api = {
-  listDevices: () => invoke<UnifiedDevice[]>("list_devices"),
+  listDevices: (forceRefresh?: boolean) =>
+    invoke<UnifiedDevice[]>("list_devices", { forceRefresh }),
   pairUsbDevice: (deviceId: string) =>
     invoke<UnifiedDevice>("pair_usb_device", { deviceId }),
   listUsbApps: (deviceId: string) =>
     invoke<SharedApp[]>("list_usb_apps", { deviceId }),
   browseAfc: (deviceId: string, scope: AfcScope, path: string) =>
     invoke<AfcEntry[]>("browse_afc", { deviceId, scope, path }),
+  browseUsbPhotos: (deviceId: string) =>
+    invoke<AfcEntry[]>("browse_usb_photos", { deviceId }),
   enqueueUsbDownloads: (
     deviceId: string,
     deviceName: string,
@@ -45,6 +48,22 @@ export const api = {
       remotePaths,
       destDir,
     }),
+  enqueueUsbUploads: (
+    deviceId: string,
+    deviceName: string,
+    bundleId: string,
+    localPaths: string[],
+    targetDir?: string
+  ) =>
+    invoke<TransferRecord[]>("enqueue_usb_uploads", {
+      deviceId,
+      deviceName,
+      bundleId,
+      targetDir,
+      localPaths,
+    }),
+  revealInExplorer: (path: string) =>
+    invoke<void>("reveal_in_explorer", { path }),
 
   startWifiServer: (port?: number) =>
     invoke<WifiServerStatus>("start_wifi_server", { port }),
@@ -77,5 +96,15 @@ export const api = {
       title: "Select Destination Folder",
     });
     return typeof selected === "string" ? selected : null;
+  },
+
+  pickFiles: async (): Promise<string[]> => {
+    const sel = await open({
+      directory: false,
+      multiple: true,
+      title: "Select Files to Send to iPhone",
+    });
+    if (!sel) return [];
+    return Array.isArray(sel) ? sel : [sel];
   },
 };

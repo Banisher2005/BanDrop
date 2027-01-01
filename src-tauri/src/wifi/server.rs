@@ -7,18 +7,22 @@ use crate::transfer::state::{now_unix_ms, TransferStatus};
 use crate::wifi::mdns::{MdnsAdvertiser, MDNS_SERVICE_TYPE};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+use axum::serve::ListenerExt;
 use axum::{Json, Router};
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use futures_util::TryStreamExt;
 use qrcode::render::svg;
 use qrcode::QrCode;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Mutex, RwLock};
 use tokio_util::io::StreamReader;
@@ -28,6 +32,52 @@ use tracing::{info, warn};
 
 const UPLOAD_PAGE_HTML: &str = include_str!("upload_page.html");
 const MAX_JSON_BODY_BYTES: usize = 64 * 1024;
+const MAX_DIAG_LOG_BYTES: u64 = 32 * 1024;
+
+static UPLOAD_PAGE_HTML_GZIP: OnceLock<Vec<u8>> = OnceLock::new();
+
+fn upload_page_gzipped() -> &'static [u8] {
+    UPLOAD_PAGE_HTML_GZIP.get_or_init(|| {
+        let mut encoder = GzEncoder::new(Vec::with_capacity(8192), Compression::default());
+        let _ = encoder.write_all(UPLOAD_PAGE_HTML.as_bytes());
+        encoder.finish().unwrap_or_default()
+    })
+}
+
+fn wifi_diag_log_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".bandrop")))?;
+    Some(base.join("BanDrop").join("wifi_diag.log"))
+}
+
+fn reset_wifi_diag(line: &str) {
+    let Some(path) = wifi_diag_log_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&path, format!("[{}] {line}\n", now_unix_ms()));
+}
+
+fn append_wifi_diag(line: &str) {
+    let Some(path) = wifi_diag_log_path() else {
+        return;
+    };
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() >= MAX_DIAG_LOG_BYTES {
+            return;
+        }
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "[{}] {line}", now_unix_ms());
+    }
+}
 
 /// Snapshot of the local Wi-Fi HTTP + mDNS server state exposed to the desktop UI.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -141,7 +191,7 @@ impl WifiServerController {
         let qr_svg = generate_qr_svg(&url);
 
         let mdns = if mdns_enabled {
-            let instance = format!("PhoneBridge-{actual_port}");
+            let instance = format!("BanDrop-{actual_port}");
             match MdnsAdvertiser::start(lan_ip, actual_port, &instance) {
                 Ok(adv) => Some(adv),
                 Err(err) => {
@@ -161,9 +211,8 @@ impl WifiServerController {
             lan_ip: Some(lan_ip.to_string()),
             port: actual_port,
             mdns_service: mdns.as_ref().map(|_| MDNS_SERVICE_TYPE.to_string()),
-            firewall_hint:
-                "Ensure Windows Firewall allows PhoneBridge on your Private Wi-Fi network."
-                    .to_string(),
+            firewall_hint: "Ensure Windows Firewall allows BanDrop on your Private Wi-Fi network."
+                .to_string(),
         };
 
         let state = Arc::new(ServerState {
@@ -177,15 +226,24 @@ impl WifiServerController {
         let router = build_router(state.clone());
         let shutdown = CancellationToken::new();
         let shutdown_signal = shutdown.clone();
+        reset_wifi_diag(&format!("SERVER START bind={lan_ip}:{actual_port}"));
+
+        let tapped_listener = listener.tap_io(|stream| {
+            let _ = stream.set_nodelay(true);
+            if let Ok(peer) = stream.peer_addr() {
+                append_wifi_diag(&format!("TCP ACCEPT peer={}", peer.ip()));
+            }
+        });
 
         let join_handle = tokio::spawn(async move {
             let service = router.into_make_service_with_connect_info::<SocketAddr>();
-            if let Err(err) = axum::serve(listener, service)
+            if let Err(err) = axum::serve(tapped_listener, service)
                 .with_graceful_shutdown(async move {
                     shutdown_signal.cancelled().await;
                 })
                 .await
             {
+                append_wifi_diag(&format!("SERVER EXIT err={err}"));
                 warn!("Wi-Fi HTTP server exited with error: {err}");
             }
         });
@@ -303,6 +361,7 @@ fn is_local_peer(ip: IpAddr) -> bool {
 
 fn build_router(state: Arc<ServerState>) -> Router {
     let json_routes = Router::new()
+        .route("/api/v1/health", get(handle_health))
         .route("/api/v1/ping", get(handle_ping))
         .route("/api/v1/transfers/request", post(handle_transfer_request))
         .route("/api/v1/transfers/{id}/status", get(handle_transfer_status))
@@ -314,18 +373,82 @@ fn build_router(state: Arc<ServerState>) -> Router {
 
     Router::new()
         .route("/", get(handle_index))
+        .route("/favicon.ico", get(handle_no_content))
+        .route("/apple-touch-icon.png", get(handle_no_content))
+        .route("/apple-touch-icon-precomposed.png", get(handle_no_content))
         .merge(json_routes)
         .merge(upload_route)
         .with_state(state)
 }
 
-async fn handle_index(peer: Option<Extension<ConnectInfo<SocketAddr>>>) -> Response {
+async fn handle_no_content() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+async fn handle_health(peer: Option<Extension<ConnectInfo<SocketAddr>>>) -> Response {
     if let Some(Extension(ConnectInfo(addr))) = peer {
         if !is_local_peer(addr.ip()) {
             return (StatusCode::FORBIDDEN, "Local network access only").into_response();
         }
+        append_wifi_diag(&format!("GET /api/v1/health peer={} -> 200", addr.ip()));
     }
-    Html(UPLOAD_PAGE_HTML).into_response()
+    Json(serde_json::json!({ "ok": true, "server": "BanDrop" })).into_response()
+}
+
+async fn handle_index(
+    State(state): State<Arc<ServerState>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+) -> Response {
+    let peer_ip = peer.map(|Extension(ConnectInfo(addr))| addr.ip());
+    if let Some(ip) = peer_ip {
+        if !is_local_peer(ip) {
+            append_wifi_diag(&format!("GET / peer={ip} -> 403"));
+            return (StatusCode::FORBIDDEN, "Local network access only").into_response();
+        }
+        record_peer(&state, ip, "iPhone (Safari)").await;
+    }
+
+    let accepts_gzip = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|enc| enc.to_ascii_lowercase().contains("gzip"));
+
+    let mut response = if accepts_gzip && !upload_page_gzipped().is_empty() {
+        let gz = upload_page_gzipped();
+        if let Some(ip) = peer_ip {
+            append_wifi_diag(&format!("GET / peer={ip} -> 200 gzip bytes={}", gz.len()));
+        }
+        let mut resp = Response::new(Body::from(gz));
+        resp.headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        resp
+    } else {
+        if let Some(ip) = peer_ip {
+            append_wifi_diag(&format!(
+                "GET / peer={ip} -> 200 plain bytes={}",
+                UPLOAD_PAGE_HTML.len()
+            ));
+        }
+        Response::new(Body::from(UPLOAD_PAGE_HTML))
+    };
+
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, max-age=0"),
+    );
+    h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
 }
 
 async fn handle_ping(
@@ -335,12 +458,16 @@ async fn handle_ping(
 ) -> Response {
     let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
     if let Err(resp) = authorize_request(&state, peer_addr, &headers) {
+        if let Some(addr) = peer_addr {
+            append_wifi_diag(&format!("GET /api/v1/ping peer={} -> 401", addr.ip()));
+        }
         return resp;
     }
     if let Some(addr) = peer_addr {
+        append_wifi_diag(&format!("GET /api/v1/ping peer={} -> 200", addr.ip()));
         record_peer(&state, addr.ip(), "iPhone (Safari)").await;
     }
-    Json(serde_json::json!({ "ok": true, "server": "PhoneBridge" })).into_response()
+    Json(serde_json::json!({ "ok": true, "server": "BanDrop" })).into_response()
 }
 
 async fn handle_transfer_request(
@@ -581,7 +708,8 @@ fn authorize_request(
 
 fn extract_token(headers: &HeaderMap) -> Option<&str> {
     if let Some(val) = headers
-        .get("x-phonebridge-token")
+        .get("x-bandrop-token")
+        .or_else(|| headers.get("x-phonebridge-token"))
         .and_then(|v| v.to_str().ok())
     {
         return Some(val.trim());
@@ -731,5 +859,88 @@ mod tests {
         assert!(final_file.exists());
         assert!(!dir.path().join("downloads").join("clip.mov.part").exists());
         assert_eq!(std::fs::read(&final_file).unwrap(), payload);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ping_accepts_bandrop_legacy_and_bearer_tokens_and_reports_bandrop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, token) = test_state(dir.path());
+        let app = build_router(state);
+
+        let headers_to_test = [
+            ("x-bandrop-token", token.clone()),
+            ("x-phonebridge-token", token.clone()),
+            ("authorization", format!("Bearer {token}")),
+        ];
+
+        for (header_name, header_val) in headers_to_test {
+            let req = Request::builder()
+                .method("GET")
+                .uri("/api/v1/ping")
+                .header(header_name, header_val)
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
+            let json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+            assert_eq!(json["ok"], true);
+            assert_eq!(json["server"], "BanDrop");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serves_gzip_or_plain_index_and_favicon_no_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _token) = test_state(dir.path());
+        let app = build_router(state);
+
+        // Gzip response when client accepts gzip
+        let gz_req = Request::builder()
+            .method("GET")
+            .uri("/")
+            .header(header::ACCEPT_ENCODING, "gzip, deflate")
+            .body(Body::empty())
+            .unwrap();
+        let gz_res = app.clone().oneshot(gz_req).await.unwrap();
+        assert_eq!(gz_res.status(), StatusCode::OK);
+        assert_eq!(
+            gz_res
+                .headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        let gz_bytes = gz_res.into_body().collect().await.unwrap().to_bytes();
+        assert!(!gz_bytes.is_empty());
+        assert!(gz_bytes.len() < UPLOAD_PAGE_HTML.len() / 2);
+
+        // Plain HTML fallback when Accept-Encoding is omitted
+        let plain_req = Request::builder()
+            .method("GET")
+            .uri("/")
+            .body(Body::empty())
+            .unwrap();
+        let plain_res = app.clone().oneshot(plain_req).await.unwrap();
+        assert_eq!(plain_res.status(), StatusCode::OK);
+        assert!(plain_res.headers().get(header::CONTENT_ENCODING).is_none());
+
+        // Favicon returns 204 immediately
+        let fav_req = Request::builder()
+            .method("GET")
+            .uri("/favicon.ico")
+            .body(Body::empty())
+            .unwrap();
+        let fav_res = app.clone().oneshot(fav_req).await.unwrap();
+        assert_eq!(fav_res.status(), StatusCode::NO_CONTENT);
+
+        // Health returns 200
+        let health_req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/health")
+            .body(Body::empty())
+            .unwrap();
+        let health_res = app.oneshot(health_req).await.unwrap();
+        assert_eq!(health_res.status(), StatusCode::OK);
     }
 }

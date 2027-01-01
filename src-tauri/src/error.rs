@@ -5,7 +5,7 @@ use thiserror::Error;
 /// Help URL surfaced when Windows lacks a compatible WinUSB / Apple USB driver.
 pub const USB_DRIVER_HELP_URL: &str = "https://zadig.akeo.ie/";
 
-/// Domain error type for PhoneBridge backend operations.
+/// Domain error type for BanDrop backend operations.
 ///
 /// Display messages are intentionally free of full local filesystem paths and
 /// personal data so logs and UI banners remain privacy-safe by default.
