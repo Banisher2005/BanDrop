@@ -353,14 +353,31 @@ impl TransferManager {
     }
 
     pub async fn mark_completed(&self, id: &str, dest_path: PathBuf, total_bytes: u64) {
+        self.mark_completed_with_conversion(id, dest_path, None, total_bytes, None)
+            .await;
+    }
+
+    pub async fn mark_completed_with_conversion(
+        &self,
+        id: &str,
+        dest_path: PathBuf,
+        file_name: Option<String>,
+        total_bytes: u64,
+        converted_from: Option<String>,
+    ) {
         let (updated, records) = {
             let mut guard = self.inner.lock().await;
             let Some(slot) = guard.get_mut(id) else {
                 return;
             };
             slot.record.dest_path = Some(dest_path.to_string_lossy().into_owned());
+            if let Some(name) = file_name {
+                slot.record.file_name = name;
+            }
+            let was_converted = converted_from.is_some();
+            slot.record.converted_from = converted_from;
             slot.record.transferred_bytes = total_bytes;
-            if slot.record.total_bytes.is_none() {
+            if was_converted || slot.record.total_bytes.is_none() {
                 slot.record.total_bytes = Some(total_bytes);
             }
             let _ = slot.record.transition_to(TransferStatus::Completed, None);
@@ -826,5 +843,47 @@ mod tests {
             .await;
         assert_eq!(res, Err(AppError::TransferCancelled));
         assert_eq!(cancel_sink.data.len(), STREAM_CHUNK_SIZE);
+    }
+
+    #[tokio::test]
+    async fn mark_completed_with_conversion_updates_metadata_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::new(dir.path());
+        let manager = TransferManager::new(store.clone()).await;
+
+        let (record, _handle) = manager
+            .enqueue_usb_transfer(
+                "usb-1".to_string(),
+                "Test iPhone".to_string(),
+                "IMG_1001.HEIC",
+                Some(1_000),
+            )
+            .await
+            .unwrap();
+        manager.mark_active(&record.id, Some(1_000)).await.unwrap();
+
+        let jpg_dest = dir.path().join("IMG_1001.jpg");
+        manager
+            .mark_completed_with_conversion(
+                &record.id,
+                jpg_dest.clone(),
+                Some("IMG_1001.jpg".to_string()),
+                1_650,
+                Some("HEIC".to_string()),
+            )
+            .await;
+
+        let done = manager.get_transfer(&record.id).await.unwrap();
+        assert_eq!(done.status, TransferStatus::Completed);
+        assert_eq!(done.file_name, "IMG_1001.jpg");
+        assert_eq!(done.dest_path.as_deref(), jpg_dest.to_str());
+        assert_eq!(done.total_bytes, Some(1_650));
+        assert_eq!(done.transferred_bytes, 1_650);
+        assert_eq!(done.converted_from.as_deref(), Some("HEIC"));
+
+        let reloaded = TransferManager::new(store).await;
+        let persisted = reloaded.get_transfer(&record.id).await.unwrap();
+        assert_eq!(persisted.converted_from.as_deref(), Some("HEIC"));
+        assert_eq!(persisted.file_name, "IMG_1001.jpg");
     }
 }

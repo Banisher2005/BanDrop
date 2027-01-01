@@ -47,6 +47,13 @@ export interface AfcEntry {
   modifiedMs?: number | null;
 }
 
+export interface PreviewResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  format: string;
+}
+
 export interface WifiServerStatus {
   running: boolean;
   url?: string | null;
@@ -80,6 +87,7 @@ export interface TransferRecord {
   deviceName: string;
   fileName: string;
   destPath?: string | null;
+  convertedFrom?: string | null;
   totalBytes?: number | null;
   transferredBytes: number;
   speedBytesPerSec: number;
@@ -97,4 +105,5 @@ export interface AppSettings {
   wifiAutoStart: boolean;
   mdnsEnabled: boolean;
   theme: ThemePreference;
+  autoConvertHeic: boolean;
 }

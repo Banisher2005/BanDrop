@@ -99,6 +99,8 @@ pub struct TransferRecord {
     pub speed_bytes_per_sec: u64,
     pub status: TransferStatus,
     pub error: Option<UiError>,
+    #[serde(default)]
+    pub converted_from: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -152,6 +154,7 @@ impl TransferRecord {
             speed_bytes_per_sec: 0,
             status: initial_status,
             error: None,
+            converted_from: None,
             created_at_ms: now,
             updated_at_ms: now,
         }
@@ -268,5 +271,6 @@ mod tests {
         }"#;
         let parsed: TransferRecord = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(parsed.direction, TransferDirection::Receive);
+        assert_eq!(parsed.converted_from, None);
     }
 }

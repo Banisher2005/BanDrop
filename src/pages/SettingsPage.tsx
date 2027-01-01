@@ -56,6 +56,7 @@ export function SettingsPage({
     draft.wifiPort !== settings.wifiPort ||
     draft.wifiAutoStart !== settings.wifiAutoStart ||
     draft.mdnsEnabled !== settings.mdnsEnabled ||
+    draft.autoConvertHeic !== settings.autoConvertHeic ||
     draft.theme !== settings.theme;
 
   const handleBrowseFolder = async () => {
@@ -132,6 +133,37 @@ export function SettingsPage({
               </button>
             </div>
           </div>
+        </section>
+
+        <section className="panel settings-group">
+          <div className="settings-group-header">
+            <h2>Photo compatibility</h2>
+            <p>
+              Automatically convert Apple camera photo formats so they open natively on Windows.
+            </p>
+          </div>
+
+          <label className="toggle-row">
+            <div className="toggle-copy">
+              <strong>Convert iPhone HEIC / HEIF / AVIF photos to JPG automatically</strong>
+              <span>
+                BanDrop uses a built-in free open-source decoder so Windows opens your photos
+                without paid Microsoft Store extensions. Videos (.MOV / .MP4) always copy
+                losslessly.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              className="switch-input"
+              checked={draft.autoConvertHeic}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  autoConvertHeic: e.target.checked,
+                }))
+              }
+            />
+          </label>
         </section>
 
         <section className="panel settings-group">

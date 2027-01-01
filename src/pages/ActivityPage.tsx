@@ -214,6 +214,15 @@ export function ActivityPage({
                         {item.fileName}
                       </strong>
 
+                      {item.convertedFrom && (
+                        <span
+                          className="converted-chip"
+                          title={`Converted from ${item.convertedFrom} to standard JPG for Windows compatibility`}
+                        >
+                          {item.convertedFrom} → JPG
+                        </span>
+                      )}
+
                       <span className={`status-pill ${statusMeta.tone}`}>
                         {statusMeta.label}
                       </span>

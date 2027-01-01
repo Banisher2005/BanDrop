@@ -16,6 +16,10 @@ pub enum ThemePreference {
     System,
 }
 
+const fn default_auto_convert_heic() -> bool {
+    true
+}
+
 /// User-configurable application settings persisted locally in JSON.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +30,8 @@ pub struct AppSettings {
     pub mdns_enabled: bool,
     #[serde(default)]
     pub theme: ThemePreference,
+    #[serde(default = "default_auto_convert_heic")]
+    pub auto_convert_heic: bool,
 }
 
 impl AppSettings {
@@ -37,6 +43,7 @@ impl AppSettings {
             wifi_auto_start: true,
             mdns_enabled: true,
             theme: ThemePreference::default(),
+            auto_convert_heic: true,
         }
     }
 }
@@ -145,6 +152,7 @@ mod tests {
         let loaded_default = store.load_settings(fallback.clone()).await;
         assert_eq!(loaded_default.download_dir, fallback);
         assert_eq!(loaded_default.wifi_port, 8765);
+        assert!(loaded_default.auto_convert_heic);
 
         let updated = AppSettings {
             download_dir: dir.path().join("Custom"),
@@ -152,6 +160,7 @@ mod tests {
             wifi_auto_start: false,
             mdns_enabled: false,
             theme: ThemePreference::Dark,
+            auto_convert_heic: false,
         };
         store.save_settings(&updated).await.unwrap();
         assert_eq!(store.load_settings(fallback).await, updated);
@@ -200,6 +209,7 @@ mod tests {
 
         let loaded = store.load_settings(dir.path().join("Fallback")).await;
         assert_eq!(loaded.theme, ThemePreference::Light);
+        assert!(loaded.auto_convert_heic);
         assert_eq!(
             loaded.download_dir,
             PathBuf::from(r"C:\Users\Test\Downloads\BanDrop")

@@ -5,6 +5,7 @@ import type {
   AfcEntry,
   AfcScope,
   AppSettings,
+  PreviewResult,
   SharedApp,
   TransferRecord,
   UiError,
@@ -34,6 +35,18 @@ export const api = {
     invoke<AfcEntry[]>("browse_afc", { deviceId, scope, path }),
   browseUsbPhotos: (deviceId: string) =>
     invoke<AfcEntry[]>("browse_usb_photos", { deviceId }),
+  getUsbPreview: (
+    deviceId: string,
+    scope: AfcScope,
+    remotePath: string,
+    maxDimension?: number
+  ) =>
+    invoke<PreviewResult>("get_usb_preview", {
+      deviceId,
+      scope,
+      remotePath,
+      maxDimension,
+    }),
   enqueueUsbDownloads: (
     deviceId: string,
     deviceName: string,
@@ -89,6 +102,12 @@ export const api = {
 
   onTransferUpdated: (cb: (record: TransferRecord) => void): Promise<UnlistenFn> =>
     listen<TransferRecord>("transfer-updated", (event) => cb(event.payload)),
+  onWifiStatusUpdated: (
+    cb: (status: WifiServerStatus) => void
+  ): Promise<UnlistenFn> =>
+    listen<WifiServerStatus>("wifi-status-updated", (event) =>
+      cb(event.payload)
+    ),
 
   pickFolder: async (defaultPath?: string): Promise<string | null> => {
     const selected = await open({

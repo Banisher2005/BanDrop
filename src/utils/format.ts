@@ -83,16 +83,35 @@ export function formatShortPath(fullPath?: string | null): string {
 
 export type FileCategory = "image" | "video" | "audio" | "document" | "archive" | "file";
 
-const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "heic", "heif", "webp", "gif", "dng", "raw", "tif", "tiff", "bmp"]);
+const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "heic", "heif", "avif", "webp", "gif", "dng", "raw", "tif", "tiff", "bmp"]);
+const PREVIEWABLE_IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif"]);
+const HEIC_LIKE_EXTS = new Set(["heic", "heif", "avif"]);
 const VIDEO_EXTS = new Set(["mov", "mp4", "m4v", "mkv", "avi", "webm", "3gp"]);
 const AUDIO_EXTS = new Set(["mp3", "m4a", "wav", "aac", "flac", "ogg", "aiff"]);
 const DOC_EXTS = new Set(["pdf", "doc", "docx", "txt", "md", "rtf", "xls", "xlsx", "csv", "ppt", "pptx", "pages", "numbers", "key", "epub"]);
 const ARCHIVE_EXTS = new Set(["zip", "rar", "7z", "tar", "gz", "bz2"]);
 
-export function getFileCategory(fileName: string): FileCategory {
+export function getFileExtension(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
-  if (dot < 0) return "file";
-  const ext = fileName.slice(dot + 1).toLowerCase();
+  if (dot < 0 || dot === fileName.length - 1) return "";
+  return fileName.slice(dot + 1).toLowerCase();
+}
+
+export function isPreviewableImageName(name: string): boolean {
+  return PREVIEWABLE_IMAGE_EXTS.has(getFileExtension(name));
+}
+
+export function isHeicLikeName(name: string): boolean {
+  return HEIC_LIKE_EXTS.has(getFileExtension(name));
+}
+
+export function isVideoName(name: string): boolean {
+  return VIDEO_EXTS.has(getFileExtension(name));
+}
+
+export function getFileCategory(fileName: string): FileCategory {
+  const ext = getFileExtension(fileName);
+  if (!ext) return "file";
   if (IMAGE_EXTS.has(ext)) return "image";
   if (VIDEO_EXTS.has(ext)) return "video";
   if (AUDIO_EXTS.has(ext)) return "audio";

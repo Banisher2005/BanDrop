@@ -219,6 +219,27 @@ function ChevronDownIcon() {
   );
 }
 
+function ImagePreviewIcon() {
+  return (
+    <svg
+      className="guide-icon"
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <circle cx="8.5" cy="9" r="1.5" />
+      <path d="M21 15.5l-4.75-4.75a1.25 1.25 0 0 0-1.77 0L6.5 18.75" />
+    </svg>
+  );
+}
+
 export function HowItWorksPage({
   usbConnected,
   usbDeviceName,
@@ -572,8 +593,9 @@ export function HowItWorksPage({
                   Photos &amp; Videos (iPhone → PC)
                 </strong>
                 <p className="guide-matrix-item-text">
-                  Browse and copy your full Camera Roll (<code className="guide-code">DCIM</code>)
-                  at full USB speed with original filenames and quality intact.
+                  Preview Camera Roll (<code className="guide-code">DCIM</code>) thumbnails and
+                  full-size photos live inside BanDrop, then copy at full USB speed with free
+                  automatic HEIC → JPG conversion or original quality intact.
                 </p>
               </li>
               <li className="guide-matrix-item">
@@ -677,6 +699,23 @@ export function HowItWorksPage({
         </div>
 
         <dl className="guide-spec-list">
+          <div className="guide-spec-row">
+            <dt className="guide-spec-term">
+              <span className="guide-spec-icon">
+                <ImagePreviewIcon />
+              </span>
+              <span>Free HEIC → JPG Conversion &amp; Built-in Previews</span>
+            </dt>
+            <dd className="guide-spec-desc">
+              <code className="guide-code">HEIC</code>, <code className="guide-code">HEIF</code>,
+              and <code className="guide-code">AVIF</code> photos preview directly inside BanDrop
+              and auto-convert to standard <code className="guide-code">.jpg</code> for free using
+              a built-in open-source decoder—no paid Windows HEVC extensions needed.{" "}
+              <code className="guide-code">.MOV</code> and <code className="guide-code">.MP4</code>{" "}
+              videos always copy losslessly untouched, and auto-conversion can be toggled anytime
+              in Transfer or Settings.
+            </dd>
+          </div>
           <div className="guide-spec-row">
             <dt className="guide-spec-term">
               <span className="guide-spec-icon">

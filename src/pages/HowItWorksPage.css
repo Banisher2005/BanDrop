@@ -551,7 +551,7 @@
 
 .guide-spec-term {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   font-size: 0.92rem;
   font-weight: 600;
@@ -563,6 +563,8 @@
   color: var(--accent, #0f62fe);
   display: inline-flex;
   align-items: center;
+  margin-top: 1px;
+  flex-shrink: 0;
 }
 
 .guide-spec-desc {

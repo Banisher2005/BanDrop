@@ -1,11 +1,12 @@
 use crate::error::{AppError, UiError};
+use crate::media::{PreviewCache, PreviewResult};
 use crate::security::path_guard::AfcScope;
 use crate::storage::history::{AppSettings, LocalStore};
 use crate::transfer::manager::TransferManager;
 use crate::transfer::state::{TransferDirection, TransferRecord};
 use crate::usb::afc_browser::{
     browse_afc_directory, browse_usb_photos as fetch_usb_photos, enqueue_afc_downloads,
-    enqueue_afc_uploads, list_shared_apps, AfcEntry, SharedApp,
+    enqueue_afc_uploads, fetch_usb_preview, list_shared_apps, AfcEntry, SharedApp,
 };
 use crate::usb::discovery::{
     DeviceConnectionType, DeviceTrustState, UnifiedDevice, UsbDeviceManager,
@@ -21,6 +22,8 @@ pub struct AppState {
     pub store: LocalStore,
     pub settings: Arc<RwLock<AppSettings>>,
     pub download_dir: Arc<RwLock<PathBuf>>,
+    pub auto_convert_heic: Arc<RwLock<bool>>,
+    pub preview_cache: Arc<PreviewCache>,
     pub transfer_manager: TransferManager,
     pub wifi_controller: Arc<WifiServerController>,
     pub usb_manager: Arc<UsbDeviceManager>,
@@ -118,6 +121,27 @@ pub async fn browse_usb_photos(
 }
 
 #[tauri::command]
+pub async fn get_usb_preview(
+    state: State<'_, AppState>,
+    device_id: String,
+    scope: AfcScope,
+    remote_path: String,
+    max_dimension: Option<u32>,
+) -> Result<PreviewResult, UiError> {
+    let max_dim = max_dimension.unwrap_or(280);
+    fetch_usb_preview(
+        state.usb_manager.clone(),
+        state.preview_cache.clone(),
+        &device_id,
+        &scope,
+        &remote_path,
+        max_dim,
+    )
+    .await
+    .map_err(UiError::from)
+}
+
+#[tauri::command]
 pub async fn enqueue_usb_downloads(
     state: State<'_, AppState>,
     device_id: String,
@@ -138,6 +162,7 @@ pub async fn enqueue_usb_downloads(
     enqueue_afc_downloads(
         state.usb_manager.clone(),
         state.transfer_manager.clone(),
+        state.auto_convert_heic.clone(),
         device_id,
         device_name,
         scope,
@@ -287,6 +312,7 @@ pub async fn update_settings(
         .map_err(UiError::from)?;
 
     *state.download_dir.write().await = settings.download_dir.clone();
+    *state.auto_convert_heic.write().await = settings.auto_convert_heic;
     *state.settings.write().await = settings.clone();
 
     if wifi_config_changed && state.wifi_controller.status().await.running {

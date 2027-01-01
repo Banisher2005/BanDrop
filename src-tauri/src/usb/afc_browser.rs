@@ -1,9 +1,13 @@
 use crate::error::AppError;
+use crate::media::{
+    convert_file_to_jpg_if_needed, is_previewable_image, render_image_preview_from_bytes,
+    PreviewCache, PreviewCacheKey, PreviewResult, MAX_PREVIEW_FILE_BYTES,
+};
 use crate::security::path_guard::{
     format_numbered_filename, resolve_safe_subdir, resolve_unique_destination, sanitize_filename,
     validate_afc_relative_path, validate_bundle_id, AfcScope,
 };
-use crate::storage::stream_writer::PartFileWriter;
+use crate::storage::stream_writer::{PartFileWriter, STREAM_CHUNK_SIZE};
 use crate::transfer::manager::{TransferManager, UploadChunkSink};
 use crate::transfer::state::TransferRecord;
 use crate::usb::discovery::UsbDeviceManager;
@@ -21,7 +25,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use tokio::fs::File;
-use tokio::sync::Mutex;
+use tokio::io::AsyncReadExt;
+use tokio::sync::{Mutex, RwLock};
+use tracing::warn;
 
 const MAX_AFC_RECURSION_DEPTH: usize = 16;
 
@@ -232,9 +238,11 @@ struct PendingAfcDownload {
 
 /// Enqueues 64 KiB chunked downloads from AFC to `dest_dir`, recursively enumerating any
 /// selected directories up to `MAX_AFC_RECURSION_DEPTH` while preserving sanitized subfolder names.
+#[allow(clippy::too_many_arguments)]
 pub async fn enqueue_afc_downloads(
     usb_manager: Arc<UsbDeviceManager>,
     transfer_manager: TransferManager,
+    auto_convert_heic: Arc<RwLock<bool>>,
     device_id: String,
     device_name: String,
     scope: AfcScope,
@@ -308,6 +316,7 @@ pub async fn enqueue_afc_downloads(
         let record = spawn_afc_download_task(
             usb_manager.clone(),
             transfer_manager.clone(),
+            auto_convert_heic.clone(),
             device_id.clone(),
             device_name.clone(),
             scope.clone(),
@@ -390,6 +399,7 @@ async fn collect_afc_directory_files(
 async fn spawn_afc_download_task(
     usb_manager: Arc<UsbDeviceManager>,
     transfer_manager: TransferManager,
+    auto_convert_heic: Arc<RwLock<bool>>,
     device_id: String,
     device_name: String,
     scope: AfcScope,
@@ -479,9 +489,40 @@ async fn spawn_afc_download_task(
 
         match stream_res {
             Ok((final_path, written)) => {
-                transfer_manager
-                    .mark_completed(&transfer_id, final_path, written)
-                    .await;
+                if *auto_convert_heic.read().await {
+                    match convert_file_to_jpg_if_needed(&final_path).await {
+                        Ok(Some(converted)) => {
+                            transfer_manager
+                                .mark_completed_with_conversion(
+                                    &transfer_id,
+                                    converted.final_path,
+                                    Some(converted.file_name),
+                                    converted.size_bytes,
+                                    Some(converted.source_format),
+                                )
+                                .await;
+                        }
+                        Ok(None) => {
+                            transfer_manager
+                                .mark_completed(&transfer_id, final_path, written)
+                                .await;
+                        }
+                        Err(err) => {
+                            warn!(
+                                transfer_id = %transfer_id,
+                                error_code = %err.code(),
+                                "automatic JPG conversion failed; keeping original file"
+                            );
+                            transfer_manager
+                                .mark_completed(&transfer_id, final_path, written)
+                                .await;
+                        }
+                    }
+                } else {
+                    transfer_manager
+                        .mark_completed(&transfer_id, final_path, written)
+                        .await;
+                }
             }
             Err(err) => {
                 transfer_manager.mark_failed(&transfer_id, err).await;
@@ -490,6 +531,105 @@ async fn spawn_afc_download_task(
     });
 
     Ok(record)
+}
+
+/// Fetches a bounded-memory, cached JPEG preview for an image stored on a USB iOS device.
+pub async fn fetch_usb_preview(
+    usb_manager: Arc<UsbDeviceManager>,
+    preview_cache: Arc<PreviewCache>,
+    device_id: &str,
+    scope: &AfcScope,
+    raw_path: &str,
+    max_dim: u32,
+) -> Result<PreviewResult, AppError> {
+    let safe_path = validate_afc_relative_path(scope, raw_path)?;
+    let file_name = safe_path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or(AppError::UnsupportedPath)?
+        .to_string();
+
+    if !is_previewable_image(&file_name) {
+        return Err(AppError::UnsupportedPath);
+    }
+
+    let bucket = PreviewCache::bucket_for(max_dim);
+    let cache_key = PreviewCacheKey {
+        device_id: device_id.to_string(),
+        scope_key: PreviewCache::scope_key(scope),
+        remote_path: safe_path.clone(),
+        bucket,
+    };
+
+    if let Some(hit) = preview_cache.get(&cache_key).await {
+        return Ok(hit);
+    }
+
+    let _permit = preview_cache.acquire_permit().await?;
+
+    // Re-check cache after acquiring the concurrency permit in case a sibling call populated it.
+    if let Some(hit) = preview_cache.get(&cache_key).await {
+        return Ok(hit);
+    }
+
+    let provider = usb_manager.open_provider(device_id).await?;
+    let mut afc = open_scoped_afc(provider.as_ref(), scope).await?;
+    let info = afc
+        .get_file_info(&safe_path)
+        .await
+        .map_err(|e| map_idevice_error(&e))?;
+    if info.st_ifmt == "S_IFDIR" {
+        return Err(AppError::UnsupportedPath);
+    }
+
+    let declared_size = info.size as u64;
+    if declared_size == 0 || declared_size > MAX_PREVIEW_FILE_BYTES {
+        return Err(AppError::Io("image exceeds preview size limit".to_string()));
+    }
+
+    let mut owned_fd = afc
+        .open_owned(&safe_path, AfcFopenMode::RdOnly)
+        .await
+        .map_err(|e| map_idevice_error(&e))?;
+
+    let initial_cap = usize::try_from(declared_size)
+        .unwrap_or(0)
+        .min(MAX_PREVIEW_FILE_BYTES as usize);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    let mut chunk = vec![0u8; STREAM_CHUNK_SIZE];
+
+    loop {
+        let n = match owned_fd.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) => {
+                let _ = owned_fd.close().await;
+                return Err(AppError::from_io_error(&err));
+            }
+        };
+
+        let next_len = bytes
+            .len()
+            .checked_add(n)
+            .ok_or_else(|| AppError::Io("preview buffer size overflow".to_string()))?;
+        if next_len as u64 > MAX_PREVIEW_FILE_BYTES {
+            let _ = owned_fd.close().await;
+            return Err(AppError::Io("image exceeds preview size limit".to_string()));
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+
+    let _ = owned_fd.close().await;
+
+    let preview = tokio::task::spawn_blocking(move || {
+        render_image_preview_from_bytes(&file_name, &bytes, bucket)
+    })
+    .await
+    .map_err(|e| AppError::Internal(format!("preview rendering task failed: {e}")))??;
+
+    preview_cache.insert(cache_key, preview.clone()).await;
+    Ok(preview)
 }
 
 /// Validates that a PC -> iPhone USB upload targets ONLY a validated `AppDocuments` bundle
@@ -868,5 +1008,39 @@ mod tests {
         )
         .await;
         assert_eq!(res2, Err(AppError::UnsupportedPath));
+    }
+
+    #[tokio::test]
+    async fn fetch_usb_preview_rejects_non_images_and_traversal_before_usb_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let pairing = PairingStore::new(dir.path());
+        let usb = Arc::new(UsbDeviceManager::new(pairing));
+        let cache = Arc::new(PreviewCache::new());
+
+        assert_eq!(
+            fetch_usb_preview(
+                usb.clone(),
+                cache.clone(),
+                "usb:test",
+                &AfcScope::Media,
+                "/DCIM/100APPLE/IMG_0001.MOV",
+                280,
+            )
+            .await,
+            Err(AppError::UnsupportedPath)
+        );
+
+        assert_eq!(
+            fetch_usb_preview(
+                usb,
+                cache,
+                "usb:test",
+                &AfcScope::Media,
+                "/DCIM/../../etc/passwd.jpg",
+                280,
+            )
+            .await,
+            Err(AppError::UnsupportedPath)
+        );
     }
 }

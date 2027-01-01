@@ -49,6 +49,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   wifiAutoStart: true,
   mdnsEnabled: true,
   theme: readCachedTheme(),
+  autoConvertHeic: true,
 };
 
 function upsertTransfer(list: TransferRecord[], item: TransferRecord): TransferRecord[] {
@@ -122,6 +123,7 @@ export default function App() {
       const normalizedSettings: AppSettings = {
         ...cfg,
         theme: cfg.theme ?? "light",
+        autoConvertHeic: cfg.autoConvertHeic ?? true,
       };
       setDevices(devs);
       setWifiStatus(wifi);
@@ -154,14 +156,28 @@ export default function App() {
 
   useEffect(() => {
     void refreshInitial();
-    let unlisten: (() => void) | undefined;
+    let unlistenTransfer: (() => void) | undefined;
+    let unlistenWifi: (() => void) | undefined;
+    let cancelled = false;
 
     void api
       .onTransferUpdated((record) => {
         setTransfers((prev) => upsertTransfer(prev, record));
       })
       .then((fn) => {
-        unlisten = fn;
+        if (cancelled) fn();
+        else unlistenTransfer = fn;
+      });
+
+    void api
+      .onWifiStatusUpdated((status) => {
+        setWifiStatus((prev) =>
+          JSON.stringify(prev) === JSON.stringify(status) ? prev : status
+        );
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlistenWifi = fn;
       });
 
     const interval = window.setInterval(() => {
@@ -184,8 +200,10 @@ export default function App() {
     }, 3000);
 
     return () => {
+      cancelled = true;
       window.clearInterval(interval);
-      if (unlisten) unlisten();
+      if (unlistenTransfer) unlistenTransfer();
+      if (unlistenWifi) unlistenWifi();
     };
   }, [refreshInitial]);
 
@@ -338,7 +356,11 @@ export default function App() {
     setBannerError(null);
     try {
       const saved = await api.updateSettings(next);
-      const normalized: AppSettings = { ...saved, theme: saved.theme ?? next.theme };
+      const normalized: AppSettings = {
+        ...saved,
+        theme: saved.theme ?? next.theme,
+        autoConvertHeic: saved.autoConvertHeic ?? next.autoConvertHeic,
+      };
       setSettings(normalized);
       setPreviewTheme(normalized.theme);
       const wifi = await api.getWifiStatus().catch(() => null);
@@ -346,6 +368,29 @@ export default function App() {
     } catch (err) {
       setBannerError(asUiError(err));
       throw err;
+    }
+  };
+
+  const handleToggleAutoConvertHeic = async () => {
+    const nextValue = !settings.autoConvertHeic;
+    const optimistic: AppSettings = { ...settings, autoConvertHeic: nextValue };
+    setSettings(optimistic);
+    setBannerError(null);
+    try {
+      const saved = await api.updateSettings(optimistic);
+      setSettings({
+        ...saved,
+        theme: saved.theme ?? optimistic.theme,
+        autoConvertHeic: saved.autoConvertHeic ?? nextValue,
+      });
+      notify(
+        nextValue
+          ? "HEIC photos will save as JPG"
+          : "Saving original HEIC photos"
+      );
+    } catch (err) {
+      setSettings(settings);
+      setBannerError(asUiError(err));
     }
   };
 
@@ -362,7 +407,11 @@ export default function App() {
       const chosen = await api.pickFolder(settings.downloadDir || undefined);
       if (!chosen || chosen === settings.downloadDir) return;
       const saved = await api.updateSettings({ ...settings, downloadDir: chosen });
-      setSettings({ ...saved, theme: saved.theme ?? settings.theme });
+      setSettings({
+        ...saved,
+        theme: saved.theme ?? settings.theme,
+        autoConvertHeic: saved.autoConvertHeic ?? settings.autoConvertHeic,
+      });
       notify("Download folder updated");
     } catch (err) {
       setBannerError(asUiError(err));
@@ -434,10 +483,12 @@ export default function App() {
                 togglingWifi={togglingWifi}
                 loadingDevices={loadingDevices}
                 downloadDir={settings.downloadDir}
+                autoConvertHeic={settings.autoConvertHeic}
                 completedSendCount={completedSendCount}
                 onRefreshDevices={() => void handleRefreshDevices()}
                 onPairUsb={handlePairUsb}
                 onToggleWifi={() => void handleToggleWifi()}
+                onToggleAutoConvertHeic={() => void handleToggleAutoConvertHeic()}
                 onChangeDownloadDir={() => void handleChangeDownloadDir()}
                 onOpenDownloadDir={() => void handleRevealPath(settings.downloadDir)}
                 onOpenHowItWorks={() => setActiveTab("how-it-works")}

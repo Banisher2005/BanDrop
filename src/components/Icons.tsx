@@ -413,3 +413,64 @@ export function ExternalLinkIcon({ size = 15, ...props }: IconProps) {
     </svg>
   );
 }
+
+export function GridIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...props}>
+      <rect x="3" y="3" width="7.5" height="7.5" rx="1.5" />
+      <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" />
+      <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" />
+      <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" />
+    </svg>
+  );
+}
+
+export function ListIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...props}>
+      <path d="M8.5 6h12" />
+      <path d="M8.5 12h12" />
+      <path d="M8.5 18h12" />
+      <path d="M3.75 6h.5" />
+      <path d="M3.75 12h.5" />
+      <path d="M3.75 18h.5" />
+    </svg>
+  );
+}
+
+export function EyeIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...props}>
+      <path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="2.75" />
+    </svg>
+  );
+}
+
+export function ChevronLeftIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...props}>
+      <path d="M15 6l-6 6 6 6" />
+    </svg>
+  );
+}
+
+export function WandIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...props}>
+      <path d="M15 4V2M15 16v-2M8 9h2M20 9h2" />
+      <path d="M17.8 6.2 19 5M12.2 6.2 11 5" />
+      <path d="M3 21l9.5-9.5" />
+      <path d="M12.5 11.5l2-2" />
+    </svg>
+  );
+}
+
+export function SparkleIcon({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size)} {...props}>
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+      <path d="M19 16v3M17.5 17.5h3" />
+    </svg>
+  );
+}

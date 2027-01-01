@@ -4,7 +4,7 @@ BanDrop is a Windows 10/11 desktop application (Tauri 2 + Rust + React/TypeScrip
 
 ## Download & Install (All-in-One Windows Setup)
 
-Download the latest **`BanDrop_1.0.1_x64-setup.exe`** from the **[GitHub Releases](https://github.com/Banisher2005/BanDrop/releases)** page and run it.
+Download the latest **`BanDrop_1.1.0_x64-setup.exe`** from the **[GitHub Releases](https://github.com/Banisher2005/BanDrop/releases)** page and run it.
 
 The single Setup `.exe` handles everything automatically so you don't need to search for separate downloads:
 
@@ -18,7 +18,7 @@ The single Setup `.exe` handles everything automatically so you don't need to se
 ## Transfer Modes
 
 1. **USB Cable (Direct & Fastest):**
-   - **Photos & Videos (`iPhone → PC`):** Directly browses and streams Camera Roll originals (`/DCIM`) sorted newest-first in bounded 64 KiB chunks.
+   - **Photos & Videos (`iPhone → PC`):** Live lazy-loaded photo gallery grid, instant HD lightbox previews, and free automatic **HEIC / HEIF / AVIF → JPG** conversion using a built-in open-source decoder (so Windows opens your iPhone photos right away without paid Microsoft Store extensions), while `.MOV` / `.MP4` videos copy losslessly in bounded 64 KiB chunks.
    - **Documents & App Files (`iPhone ↔ PC`):** Bidirectional transfer with installed iOS apps that enable File Sharing (such as Chrome, VLC, Pages, Keynote, Documents). Files sent from PC appear immediately in your iPhone's **Files app → On My iPhone → `<App>`**.
    - **All Media Folders:** Optional power-user view of `/var/mobile/Media` with folder-recursive downloads.
    - Automatically uses `usbmuxd` (`127.0.0.1:27015`) when Apple Devices / iTunes USB service is installed, or pure-Rust embedded `rusbmux` (`nusb`/WinUSB) otherwise.
@@ -28,10 +28,10 @@ The single Setup `.exe` handles everything automatically so you don't need to se
 
 ## UI Overview
 
-- **Transfer:** Unified workspace combining USB iPhone browsing (with live model, iOS version, battery, and storage summary), bidirectional **Documents & App Files**, and **Wi-Fi Drop** QR receiver.
-- **Activity:** Live transfer queue with speeds, Pause/Resume/Cancel controls, direction badges, and one-click **Show in folder** for received files.
-- **How It Works:** Built-in guide explaining USB vs. Wi-Fi setup, honest iOS sandbox boundaries, privacy defaults, and troubleshooting.
-- **Settings:** Destination folder, Light / Dark / System theme, Wi-Fi auto-start, port (auto-restarts server on save), and mDNS toggle.
+- **Transfer:** Unified workspace combining USB iPhone browsing (with live model, iOS version, battery, and storage summary), a lazy-loaded **Photos & Videos** gallery grid & HD lightbox with one-click **HEIC → JPG** toggle, bidirectional **Documents & App Files**, and instant-ready **Wi-Fi Drop** QR receiver.
+- **Activity:** Live transfer queue with speeds, Pause/Resume/Cancel controls, direction & `HEIC → JPG` conversion badges, and one-click **Show in folder** for received files.
+- **How It Works:** Built-in guide explaining USB vs. Wi-Fi setup, free HEIC → JPG conversion & previews, honest iOS sandbox boundaries, privacy defaults, and troubleshooting.
+- **Settings:** Destination folder, automatic **HEIC / HEIF / AVIF → JPG** photo compatibility toggle, Light / Dark / System theme, Wi-Fi auto-start, port (auto-restarts server on save), and mDNS toggle.
 
 ## Building from Source
 

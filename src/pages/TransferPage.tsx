@@ -10,23 +10,29 @@ import {
   ChevronRightIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  EyeIcon,
   FileIcon,
   FileTextIcon,
   FolderIcon,
   FolderOpenIcon,
+  GridIcon,
   ImageIcon,
+  ListIcon,
   LockIcon,
   MusicIcon,
   PhoneIcon,
   RefreshIcon,
   SearchIcon,
   ShieldCheckIcon,
+  SparkleIcon,
   UploadIcon,
   UsbIcon,
   VideoIcon,
   WifiIcon,
   XIcon,
 } from "../components/Icons";
+import { MediaPreviewModal } from "../components/MediaPreviewModal";
+import { PhotoGridCard } from "../components/PhotoGridCard";
 import { WifiDropPanel } from "../components/WifiDropPanel";
 import type {
   AfcEntry,
@@ -43,9 +49,17 @@ import {
   formatStorageBytes,
   formatTimestamp,
   getFileCategory,
+  isHeicLikeName,
+  isPreviewableImageName,
 } from "../utils/format";
+import { PreviewQueue } from "../utils/previewQueue";
 
 type SourceTab = "photos" | "apps" | "media";
+type ViewMode = "grid" | "list";
+
+function scopeToKey(scope: AfcScope): string {
+  return scope.kind === "media" ? "media" : `app:${scope.bundleId}`;
+}
 
 interface TransferPageProps {
   devices: UnifiedDevice[];
@@ -58,10 +72,12 @@ interface TransferPageProps {
   togglingWifi: boolean;
   loadingDevices: boolean;
   downloadDir: string;
+  autoConvertHeic: boolean;
   completedSendCount: number;
   onRefreshDevices: () => void;
   onPairUsb: (deviceId: string) => Promise<void>;
   onToggleWifi: () => void;
+  onToggleAutoConvertHeic: () => void;
   onChangeDownloadDir: () => void;
   onOpenDownloadDir: () => void;
   onOpenHowItWorks: () => void;
@@ -99,10 +115,12 @@ export function TransferPage({
   togglingWifi,
   loadingDevices,
   downloadDir,
+  autoConvertHeic,
   completedSendCount,
   onRefreshDevices,
   onPairUsb,
   onToggleWifi,
+  onToggleAutoConvertHeic,
   onChangeDownloadDir,
   onOpenDownloadDir,
   onOpenHowItWorks,
@@ -133,6 +151,7 @@ export function TransferPage({
   const [pairing, setPairing] = useState(false);
 
   const [sourceTab, setSourceTab] = useState<SourceTab>("photos");
+  const [photosViewMode, setPhotosViewMode] = useState<ViewMode>("grid");
   const [selectedBundleId, setSelectedBundleId] = useState<string>("");
   const [currentPath, setCurrentPath] = useState<string>("/");
   const [entries, setEntries] = useState<AfcEntry[]>([]);
@@ -141,8 +160,27 @@ export function TransferPage({
   const [loadingEntries, setLoadingEntries] = useState(false);
   const [busyTransferAction, setBusyTransferAction] = useState(false);
   const [browseError, setBrowseError] = useState<UiError | null>(null);
+  const [previewEntryPath, setPreviewEntryPath] = useState<string | null>(null);
+  const [thumbCache, setThumbCache] = useState<
+    Record<string, string | "loading" | "error">
+  >({});
 
   const selectAllRef = useRef<HTMLInputElement | null>(null);
+  const thumbCacheRef = useRef<Record<string, string | "loading" | "error">>({});
+  const previewQueueRef = useRef<PreviewQueue>(new PreviewQueue(3));
+  const mountedRef = useRef(true);
+
+  const effectiveViewMode: ViewMode =
+    sourceTab === "photos" ? photosViewMode : "list";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const queue = previewQueueRef.current;
+    return () => {
+      mountedRef.current = false;
+      queue.clearPending();
+    };
+  }, []);
 
   // Keep selected app valid when sharedApps updates
   useEffect(() => {
@@ -177,6 +215,102 @@ export function TransferPage({
     }
     return null;
   }, [sourceTab, selectedBundleId]);
+
+  const thumbKeyFor = useCallback(
+    (entry: AfcEntry) => {
+      if (!activeUsbId || !activeScope) return entry.path;
+      return `${activeUsbId}:${scopeToKey(activeScope)}:${entry.path}`;
+    },
+    [activeUsbId, activeScope]
+  );
+
+  const requestThumbnail = useCallback(
+    (entry: AfcEntry) => {
+      if (
+        !activeUsbId ||
+        !activeScope ||
+        entry.isDir ||
+        !isPreviewableImageName(entry.name)
+      ) {
+        return;
+      }
+      const key = `${activeUsbId}:${scopeToKey(activeScope)}:${entry.path}`;
+      if (thumbCacheRef.current[key] !== undefined) {
+        return;
+      }
+
+      const deviceId = activeUsbId;
+      const scope = activeScope;
+      const remotePath = entry.path;
+
+      thumbCacheRef.current = { ...thumbCacheRef.current, [key]: "loading" };
+      setThumbCache((prev) =>
+        prev[key] !== undefined ? prev : { ...prev, [key]: "loading" }
+      );
+
+      previewQueueRef.current.enqueue(key, async () => {
+        try {
+          const result = await api.getUsbPreview(deviceId, scope, remotePath, 280);
+          if (!mountedRef.current) return;
+          thumbCacheRef.current = {
+            ...thumbCacheRef.current,
+            [key]: result.dataUrl,
+          };
+          setThumbCache((prev) => ({ ...prev, [key]: result.dataUrl }));
+        } catch {
+          if (!mountedRef.current) return;
+          thumbCacheRef.current = { ...thumbCacheRef.current, [key]: "error" };
+          setThumbCache((prev) => ({ ...prev, [key]: "error" }));
+        }
+      });
+    },
+    [activeUsbId, activeScope]
+  );
+
+  const cancelPendingThumbnail = useCallback(
+    (entry: AfcEntry) => {
+      if (!activeUsbId || !activeScope) return;
+      const key = `${activeUsbId}:${scopeToKey(activeScope)}:${entry.path}`;
+      const cancelled = previewQueueRef.current.cancelPending(key);
+      if (cancelled && thumbCacheRef.current[key] === "loading") {
+        const nextRef = { ...thumbCacheRef.current };
+        delete nextRef[key];
+        thumbCacheRef.current = nextRef;
+        setThumbCache((prev) => {
+          if (prev[key] !== "loading") return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [activeUsbId, activeScope]
+  );
+
+  // Close lightbox when navigating into another folder
+  useEffect(() => {
+    setPreviewEntryPath(null);
+  }, [currentPath]);
+
+  // Clear unstarted queued fetches and close lightbox when switching views/devices
+  useEffect(() => {
+    setPreviewEntryPath(null);
+    const clearedKeys = previewQueueRef.current.clearPending();
+    if (clearedKeys.length > 0) {
+      const nextRef = { ...thumbCacheRef.current };
+      let changed = false;
+      for (const key of clearedKeys) {
+        if (nextRef[key] === "loading") {
+          delete nextRef[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        thumbCacheRef.current = nextRef;
+        setThumbCache(nextRef);
+      }
+    }
+  }, [activeUsbId, sourceTab, selectedBundleId, showWifiWhenConnected]);
 
   const rootPathForSource = sourceTab === "apps" ? "/Documents" : "/";
 
@@ -279,6 +413,19 @@ export function TransferPage({
     return entries.filter((entry) => entry.name.toLowerCase().includes(q));
   }, [entries, searchQuery]);
 
+  const previewableEntries = useMemo(
+    () =>
+      filteredEntries.filter(
+        (entry) => !entry.isDir && isPreviewableImageName(entry.name)
+      ),
+    [filteredEntries]
+  );
+
+  const previewIndex = useMemo(() => {
+    if (!previewEntryPath) return -1;
+    return previewableEntries.findIndex((e) => e.path === previewEntryPath);
+  }, [previewEntryPath, previewableEntries]);
+
   const allFilteredSelected =
     filteredEntries.length > 0 &&
     filteredEntries.every((entry) => selectedPaths.has(entry.path));
@@ -290,7 +437,7 @@ export function TransferPage({
     if (selectAllRef.current) {
       selectAllRef.current.indeterminate = someFilteredSelected;
     }
-  }, [someFilteredSelected]);
+  }, [someFilteredSelected, effectiveViewMode, filteredEntries.length]);
 
   const selectedByteTotal = useMemo(() => {
     let total = 0;
@@ -323,7 +470,7 @@ export function TransferPage({
     });
   };
 
-  const toggleEntrySelection = (path: string) => {
+  const toggleEntrySelection = useCallback((path: string) => {
     setSelectedPaths((prev) => {
       const next = new Set(prev);
       if (next.has(path)) {
@@ -333,7 +480,11 @@ export function TransferPage({
       }
       return next;
     });
-  };
+  }, []);
+
+  const handleOpenPreview = useCallback((path: string) => {
+    setPreviewEntryPath(path);
+  }, []);
 
   const navigateUp = () => {
     if (currentPath === rootPathForSource) return;
@@ -392,6 +543,30 @@ export function TransferPage({
         onNotify(`Copying "${single?.name ?? "file"}" to PC`);
       } else {
         onNotify(`Copying ${paths.length} items to PC`);
+      }
+    } catch (err) {
+      setBrowseError(asUiError(err));
+    } finally {
+      setBusyTransferAction(false);
+    }
+  };
+
+  const handleCopySingle = async (entry: AfcEntry) => {
+    if (!activeUsbId || !activeScope) return;
+    setBusyTransferAction(true);
+    setBrowseError(null);
+    try {
+      await api.enqueueUsbDownloads(
+        activeUsbId,
+        activeUsbName,
+        activeScope,
+        [entry.path],
+        downloadDir || undefined
+      );
+      if (autoConvertHeic && isHeicLikeName(entry.name)) {
+        onNotify(`Copying "${entry.name}" as JPG to PC`);
+      } else {
+        onNotify(`Copying "${entry.name}" to PC`);
       }
     } catch (err) {
       setBrowseError(asUiError(err));
@@ -820,6 +995,30 @@ export function TransferPage({
                   </button>
                 </div>
 
+                {sourceTab === "photos" && (
+                  <div className="source-subbar photos-subbar">
+                    <button
+                      type="button"
+                      className={`heic-toggle-pill ${autoConvertHeic ? "is-on" : "is-off"}`}
+                      onClick={onToggleAutoConvertHeic}
+                      aria-pressed={autoConvertHeic}
+                      title={
+                        autoConvertHeic
+                          ? "Auto-converting HEIC/AVIF to free JPG"
+                          : "Auto-converting HEIC/AVIF to free JPG (off — click to enable)"
+                      }
+                    >
+                      <SparkleIcon size={14} />
+                      <span>HEIC → JPG: {autoConvertHeic ? "On" : "Off"}</span>
+                    </button>
+                    <p className="source-tip">
+                      {autoConvertHeic
+                        ? "iPhone HEIC/AVIF photos convert to standard JPG automatically for free. Click any photo to preview."
+                        : "Saving original HEIC/AVIF files untouched. Click any photo to preview."}
+                    </p>
+                  </div>
+                )}
+
                 {sourceTab === "apps" && (
                   <div className="source-subbar">
                     {loadingApps ? (
@@ -912,13 +1111,28 @@ export function TransferPage({
                   <div className="browser-toolbar">
                     <div className="browser-toolbar-left">
                       {sourceTab === "photos" ? (
-                        <span className="toolbar-summary tabular-num">
-                          {loadingEntries
-                            ? "Loading Camera Roll…"
-                            : searchQuery.trim()
-                              ? `${filteredEntries.length} of ${entries.length} items`
-                              : `${entries.length} ${entries.length === 1 ? "item" : "items"} · newest first`}
-                        </span>
+                        <div className="photos-toolbar-summary">
+                          {effectiveViewMode === "grid" && (
+                            <label className="grid-select-all">
+                              <input
+                                ref={selectAllRef}
+                                type="checkbox"
+                                checked={allFilteredSelected}
+                                onChange={toggleSelectAll}
+                                disabled={loadingEntries || filteredEntries.length === 0}
+                                aria-label="Select all photos"
+                              />
+                              <span>Select all</span>
+                            </label>
+                          )}
+                          <span className="toolbar-summary tabular-num">
+                            {loadingEntries
+                              ? "Loading Camera Roll…"
+                              : searchQuery.trim()
+                                ? `${filteredEntries.length} of ${entries.length} items`
+                                : `${entries.length} ${entries.length === 1 ? "item" : "items"} · newest first`}
+                          </span>
+                        </div>
                       ) : (
                         <nav className="breadcrumbs" aria-label="Current folder">
                           <button
@@ -976,6 +1190,31 @@ export function TransferPage({
                           </button>
                         )}
                       </div>
+
+                      {sourceTab === "photos" && (
+                        <div className="view-toggle" role="group" aria-label="View mode">
+                          <button
+                            type="button"
+                            className={`view-toggle-btn ${photosViewMode === "grid" ? "active" : ""}`}
+                            aria-pressed={photosViewMode === "grid"}
+                            onClick={() => setPhotosViewMode("grid")}
+                            title="Photo grid view"
+                            aria-label="Grid view"
+                          >
+                            <GridIcon size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className={`view-toggle-btn ${photosViewMode === "list" ? "active" : ""}`}
+                            aria-pressed={photosViewMode === "list"}
+                            onClick={() => setPhotosViewMode("list")}
+                            title="File list view"
+                            aria-label="List view"
+                          >
+                            <ListIcon size={15} />
+                          </button>
+                        </div>
+                      )}
 
                       <button
                         type="button"
@@ -1053,6 +1292,67 @@ export function TransferPage({
                     </div>
                   )}
 
+                  {effectiveViewMode === "grid" ? (
+                    <div className="photo-grid-wrap">
+                      {loadingEntries ? (
+                        <div className="photo-grid" aria-label="Loading photos">
+                          {Array.from({ length: 12 }).map((_, idx) => (
+                            <div key={`grid-skel-${idx}`} className="photo-card is-skeleton">
+                              <div className="photo-card-frame">
+                                <div className="photo-card-skeleton" />
+                              </div>
+                              <div className="photo-card-meta">
+                                <span
+                                  className="skeleton-box name"
+                                  style={{ width: `${55 + ((idx * 13) % 30)}%` }}
+                                />
+                                <span className="skeleton-box size" />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : filteredEntries.length === 0 ? (
+                        <div className="grid-empty-wrap">
+                          {searchQuery.trim() ? (
+                            <div className="table-empty">
+                              <p>No files match &ldquo;{searchQuery.trim()}&rdquo;.</p>
+                              <button
+                                type="button"
+                                className="btn small"
+                                onClick={() => setSearchQuery("")}
+                              >
+                                Clear filter
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="table-empty">
+                              <ImageIcon size={24} className="empty-icon" />
+                              <p>No photos or videos found in your Camera Roll yet.</p>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="photo-grid">
+                          {filteredEntries.map((entry) => {
+                            const key = thumbKeyFor(entry);
+                            return (
+                              <PhotoGridCard
+                                key={entry.path}
+                                entry={entry}
+                                thumbState={thumbCache[key]}
+                                checked={selectedPaths.has(entry.path)}
+                                autoConvertHeic={autoConvertHeic}
+                                onRequestThumb={requestThumbnail}
+                                onCancelPendingThumb={cancelPendingThumbnail}
+                                onToggleSelect={toggleEntrySelection}
+                                onOpenPreview={handleOpenPreview}
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
                   <div className="file-table-wrap">
                     <table className="file-table">
                       <thead>
@@ -1160,6 +1460,8 @@ export function TransferPage({
                         ) : (
                           filteredEntries.map((entry) => {
                             const checked = selectedPaths.has(entry.path);
+                            const previewable =
+                              !entry.isDir && isPreviewableImageName(entry.name);
                             return (
                               <tr
                                 key={entry.path}
@@ -1202,6 +1504,26 @@ export function TransferPage({
                                         {entry.name}
                                       </span>
                                     )}
+                                    {!entry.isDir &&
+                                      autoConvertHeic &&
+                                      isHeicLikeName(entry.name) && (
+                                        <span className="entry-convert-tag">→ JPG</span>
+                                      )}
+                                    {previewable && (
+                                      <button
+                                        type="button"
+                                        className="row-preview-btn"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleOpenPreview(entry.path);
+                                        }}
+                                        aria-label={`Preview ${entry.name}`}
+                                        title="Quick preview"
+                                      >
+                                        <EyeIcon size={14} />
+                                        <span>Preview</span>
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                                 <td className="col-size tabular-num">
@@ -1220,11 +1542,33 @@ export function TransferPage({
                       </tbody>
                     </table>
                   </div>
+                  )}
                 </>
               )}
             </section>
           )}
         </div>
+      )}
+
+      {previewIndex >= 0 && activeUsbId && activeScope && (
+        <MediaPreviewModal
+          deviceId={activeUsbId}
+          scope={activeScope}
+          entries={previewableEntries}
+          currentIndex={previewIndex}
+          cachedThumbs={thumbCache}
+          thumbKeyFor={thumbKeyFor}
+          isSelected={selectedPaths.has(previewableEntries[previewIndex].path)}
+          autoConvertHeic={autoConvertHeic}
+          copying={busyTransferAction}
+          onClose={() => setPreviewEntryPath(null)}
+          onNavigate={(nextIndex) => {
+            const target = previewableEntries[nextIndex];
+            if (target) setPreviewEntryPath(target.path);
+          }}
+          onToggleSelect={toggleEntrySelection}
+          onCopySingle={(entry) => void handleCopySingle(entry)}
+        />
       )}
     </div>
   );

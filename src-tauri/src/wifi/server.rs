@@ -1,4 +1,5 @@
 use crate::error::{AppError, UiError};
+use crate::media::convert_file_to_jpg_if_needed;
 use crate::security::path_guard::{resolve_unique_destination, sanitize_filename};
 use crate::security::token::SessionToken;
 use crate::storage::stream_writer::PartFileWriter;
@@ -22,9 +23,10 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, Mutex, RwLock};
+use tokio::sync::{broadcast, oneshot, Mutex, RwLock};
 use tokio_util::io::StreamReader;
 use tokio_util::sync::CancellationToken;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -116,6 +118,7 @@ struct ServerState {
     token: SessionToken,
     transfer_manager: TransferManager,
     download_dir: Arc<RwLock<PathBuf>>,
+    auto_convert_heic: Arc<RwLock<bool>>,
     tickets: Mutex<HashMap<String, PendingUploadTicket>>,
     peers: Mutex<HashMap<String, WifiPeer>>,
 }
@@ -147,28 +150,112 @@ struct TransferStatusResponse {
 pub struct WifiServerController {
     transfer_manager: TransferManager,
     download_dir: Arc<RwLock<PathBuf>>,
-    active: Mutex<Option<ActiveWifiServer>>,
+    auto_convert_heic: Arc<RwLock<bool>>,
+    cached_ssid: Arc<RwLock<Option<String>>>,
+    ssid_refreshing: Arc<AtomicBool>,
+    status_tx: broadcast::Sender<WifiServerStatus>,
+    active: Arc<Mutex<Option<ActiveWifiServer>>>,
 }
 
 struct ActiveWifiServer {
-    status: WifiServerStatus,
+    status: Arc<RwLock<WifiServerStatus>>,
     shutdown: CancellationToken,
-    mdns: Option<MdnsAdvertiser>,
+    mdns: Arc<Mutex<Option<MdnsAdvertiser>>>,
     peers_state: Arc<ServerState>,
     join_handle: tokio::task::JoinHandle<()>,
 }
 
 impl WifiServerController {
     #[must_use]
-    pub fn new(transfer_manager: TransferManager, download_dir: Arc<RwLock<PathBuf>>) -> Self {
+    pub fn new(
+        transfer_manager: TransferManager,
+        download_dir: Arc<RwLock<PathBuf>>,
+        auto_convert_heic: Arc<RwLock<bool>>,
+    ) -> Self {
+        let (status_tx, _) = broadcast::channel(32);
         Self {
             transfer_manager,
             download_dir,
-            active: Mutex::new(None),
+            auto_convert_heic,
+            cached_ssid: Arc::new(RwLock::new(None)),
+            ssid_refreshing: Arc::new(AtomicBool::new(false)),
+            status_tx,
+            active: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Starts the local LAN HTTP server (and optional mDNS advertisement).
+    /// Subscribes to live [`WifiServerStatus`] updates (startup, SSID refresh, mDNS ready, stop).
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<WifiServerStatus> {
+        self.status_tx.subscribe()
+    }
+
+    /// Asynchronously pre-warms the gzipped mobile upload page and cached Wi-Fi SSID on boot.
+    pub fn prewarm(&self) {
+        let cached_ssid = self.cached_ssid.clone();
+        let ssid_refreshing = self.ssid_refreshing.clone();
+        let active = self.active.clone();
+        let status_tx = self.status_tx.clone();
+
+        let task = async move {
+            let should_detect_ssid = !ssid_refreshing.swap(true, Ordering::AcqRel);
+            let detected = tokio::task::spawn_blocking(move || {
+                let _ = upload_page_gzipped();
+                if should_detect_ssid {
+                    detect_active_wifi_ssid()
+                } else {
+                    None
+                }
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if !should_detect_ssid {
+                return;
+            }
+            ssid_refreshing.store(false, Ordering::Release);
+
+            let changed = {
+                let mut guard = cached_ssid.write().await;
+                if *guard != detected {
+                    *guard = detected.clone();
+                    true
+                } else {
+                    false
+                }
+            };
+
+            if changed {
+                let guard = active.lock().await;
+                if let Some(running) = guard.as_ref() {
+                    let updated = {
+                        let mut st = running.status.write().await;
+                        if st.wifi_ssid != detected {
+                            st.wifi_ssid = detected;
+                            Some(st.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(status) = updated {
+                        let _ = status_tx.send(status);
+                    }
+                } else {
+                    let _ = status_tx.send(Self::build_stopped_status(detected));
+                }
+            }
+        };
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(task);
+        } else {
+            tauri::async_runtime::spawn(task);
+        }
+    }
+
+    /// Starts the local LAN HTTP server immediately and brings up Wi-Fi SSID detection
+    /// and optional mDNS advertisement asynchronously in the background.
     pub async fn start(
         &self,
         requested_port: u16,
@@ -176,7 +263,7 @@ impl WifiServerController {
     ) -> Result<WifiServerStatus, AppError> {
         let mut guard = self.active.lock().await;
         if let Some(existing) = guard.as_ref() {
-            return Ok(existing.status.clone());
+            return Ok(existing.status.read().await.clone());
         }
 
         let lan_ip = detect_local_lan_ip()?;
@@ -190,21 +277,8 @@ impl WifiServerController {
         let token = SessionToken::generate();
         let url = format!("http://{lan_ip}:{actual_port}/?token={}", token.expose());
         let qr_svg = generate_qr_svg(&url);
+        let wifi_ssid = self.cached_ssid.read().await.clone();
 
-        let mdns = if mdns_enabled {
-            let instance = format!("BanDrop-{actual_port}");
-            match MdnsAdvertiser::start(lan_ip, actual_port, &instance) {
-                Ok(adv) => Some(adv),
-                Err(err) => {
-                    warn!(error_code = %err.code(), "mDNS advertisement unavailable; continuing HTTP server");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        let wifi_ssid = detect_active_wifi_ssid();
         let status = WifiServerStatus {
             running: true,
             url: Some(url),
@@ -213,15 +287,19 @@ impl WifiServerController {
             lan_ip: Some(lan_ip.to_string()),
             wifi_ssid,
             port: actual_port,
-            mdns_service: mdns.as_ref().map(|_| MDNS_SERVICE_TYPE.to_string()),
+            mdns_service: None,
             firewall_hint: "Ensure both devices are on the same Wi-Fi and Windows Firewall allows BanDrop on Private and Public networks."
                 .to_string(),
         };
+
+        let status_arc = Arc::new(RwLock::new(status.clone()));
+        let mdns_arc: Arc<Mutex<Option<MdnsAdvertiser>>> = Arc::new(Mutex::new(None));
 
         let state = Arc::new(ServerState {
             token,
             transfer_manager: self.transfer_manager.clone(),
             download_dir: self.download_dir.clone(),
+            auto_convert_heic: self.auto_convert_heic.clone(),
             tickets: Mutex::new(HashMap::new()),
             peers: Mutex::new(HashMap::new()),
         });
@@ -253,34 +331,137 @@ impl WifiServerController {
 
         info!(port = actual_port, "Wi-Fi upload server started on LAN");
         *guard = Some(ActiveWifiServer {
-            status: status.clone(),
-            shutdown,
-            mdns,
+            status: status_arc.clone(),
+            shutdown: shutdown.clone(),
+            mdns: mdns_arc.clone(),
             peers_state: state,
             join_handle,
         });
+        drop(guard);
+
+        let _ = self.status_tx.send(status.clone());
+
+        // Background task 1: refresh active Wi-Fi SSID without blocking server startup.
+        let cached_ssid_ref = self.cached_ssid.clone();
+        let ssid_refreshing_ref = self.ssid_refreshing.clone();
+        let status_ref_ssid = status_arc.clone();
+        let status_tx_ssid = self.status_tx.clone();
+        let shutdown_ssid = shutdown.clone();
+        tokio::spawn(async move {
+            if shutdown_ssid.is_cancelled() {
+                return;
+            }
+            if ssid_refreshing_ref.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let detected = tokio::task::spawn_blocking(|| {
+                let _ = upload_page_gzipped();
+                detect_active_wifi_ssid()
+            })
+            .await
+            .ok()
+            .flatten();
+            ssid_refreshing_ref.store(false, Ordering::Release);
+
+            *cached_ssid_ref.write().await = detected.clone();
+            if shutdown_ssid.is_cancelled() {
+                return;
+            }
+            let updated = {
+                let mut st = status_ref_ssid.write().await;
+                if st.wifi_ssid != detected {
+                    st.wifi_ssid = detected;
+                    Some(st.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(updated_status) = updated {
+                if !shutdown_ssid.is_cancelled() {
+                    let _ = status_tx_ssid.send(updated_status);
+                }
+            }
+        });
+
+        // Background task 2: start mDNS advertisement asynchronously if enabled.
+        if mdns_enabled {
+            let mdns_ref = mdns_arc;
+            let status_ref_mdns = status_arc;
+            let status_tx_mdns = self.status_tx.clone();
+            let shutdown_mdns = shutdown;
+            tokio::spawn(async move {
+                if shutdown_mdns.is_cancelled() {
+                    return;
+                }
+                let instance = format!("BanDrop-{actual_port}");
+                let started = tokio::task::spawn_blocking(move || {
+                    MdnsAdvertiser::start(lan_ip, actual_port, &instance)
+                })
+                .await;
+
+                match started {
+                    Ok(Ok(adv)) => {
+                        let mut mdns_guard = mdns_ref.lock().await;
+                        if shutdown_mdns.is_cancelled() {
+                            drop(mdns_guard);
+                            tokio::task::spawn_blocking(move || adv.stop());
+                            return;
+                        }
+                        *mdns_guard = Some(adv);
+                        drop(mdns_guard);
+
+                        let updated = {
+                            let mut st = status_ref_mdns.write().await;
+                            st.mdns_service = Some(MDNS_SERVICE_TYPE.to_string());
+                            st.clone()
+                        };
+                        if !shutdown_mdns.is_cancelled() {
+                            let _ = status_tx_mdns.send(updated);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        warn!(
+                            error_code = %err.code(),
+                            "mDNS advertisement unavailable; continuing HTTP server"
+                        );
+                    }
+                    Err(err) => {
+                        warn!("mDNS startup task failed: {err}");
+                    }
+                }
+            });
+        }
 
         Ok(status)
     }
 
     pub async fn stop(&self) -> WifiServerStatus {
-        let mut guard = self.active.lock().await;
-        if let Some(active) = guard.take() {
+        let active_opt = {
+            let mut guard = self.active.lock().await;
+            guard.take()
+        };
+        if let Some(active) = active_opt {
             active.shutdown.cancel();
-            if let Some(mdns) = active.mdns {
-                mdns.stop();
+            let mdns_opt = active.mdns.lock().await.take();
+            if let Some(mdns) = mdns_opt {
+                tokio::task::spawn_blocking(move || mdns.stop());
             }
             let _ = active.join_handle.await;
             info!("Wi-Fi upload server stopped");
         }
-        Self::stopped_status()
+        let stopped = self.stopped_status().await;
+        let _ = self.status_tx.send(stopped.clone());
+        stopped
     }
 
     pub async fn status(&self) -> WifiServerStatus {
         let guard = self.active.lock().await;
         match guard.as_ref() {
-            Some(active) => active.status.clone(),
-            None => Self::stopped_status(),
+            Some(active) => active.status.read().await.clone(),
+            None => {
+                drop(guard);
+                self.stopped_status().await
+            }
         }
     }
 
@@ -295,14 +476,19 @@ impl WifiServerController {
         list
     }
 
-    fn stopped_status() -> WifiServerStatus {
+    async fn stopped_status(&self) -> WifiServerStatus {
+        let ssid = self.cached_ssid.read().await.clone();
+        Self::build_stopped_status(ssid)
+    }
+
+    fn build_stopped_status(wifi_ssid: Option<String>) -> WifiServerStatus {
         WifiServerStatus {
             running: false,
             url: None,
             qr_svg: None,
             session_token: None,
             lan_ip: None,
-            wifi_ssid: detect_active_wifi_ssid(),
+            wifi_ssid,
             port: 0,
             mdns_service: None,
             firewall_hint: "Start the Wi-Fi receiver to generate a local URL and QR code."
@@ -793,10 +979,44 @@ async fn handle_transfer_upload(
         .await
     {
         Ok((final_path, written)) => {
-            state
-                .transfer_manager
-                .mark_completed(&id, final_path, written)
-                .await;
+            if *state.auto_convert_heic.read().await {
+                match convert_file_to_jpg_if_needed(&final_path).await {
+                    Ok(Some(converted)) => {
+                        state
+                            .transfer_manager
+                            .mark_completed_with_conversion(
+                                &id,
+                                converted.final_path,
+                                Some(converted.file_name),
+                                converted.size_bytes,
+                                Some(converted.source_format),
+                            )
+                            .await;
+                    }
+                    Ok(None) => {
+                        state
+                            .transfer_manager
+                            .mark_completed(&id, final_path, written)
+                            .await;
+                    }
+                    Err(err) => {
+                        warn!(
+                            transfer_id = %id,
+                            error_code = %err.code(),
+                            "automatic JPG conversion failed; keeping original file"
+                        );
+                        state
+                            .transfer_manager
+                            .mark_completed(&id, final_path, written)
+                            .await;
+                    }
+                }
+            } else {
+                state
+                    .transfer_manager
+                    .mark_completed(&id, final_path, written)
+                    .await;
+            }
             Json(serde_json::json!({ "ok": true, "bytesWritten": written })).into_response()
         }
         Err(err) => {
@@ -889,6 +1109,7 @@ mod tests {
             token,
             transfer_manager: manager,
             download_dir,
+            auto_convert_heic: Arc::new(RwLock::new(true)),
             tickets: Mutex::new(HashMap::new()),
             peers: Mutex::new(HashMap::new()),
         });
@@ -1098,5 +1319,43 @@ mod tests {
             parse_windows_wlan_ssid(sample).as_deref(),
             Some("Sanjeev_WiFi_5ghz")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wifi_controller_uses_cached_ssid_and_broadcasts_status_transitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalStore::new(dir.path());
+        let manager = TransferManager::new(store).await;
+        let controller = WifiServerController::new(
+            manager,
+            Arc::new(RwLock::new(dir.path().to_path_buf())),
+            Arc::new(RwLock::new(true)),
+        );
+
+        *controller.cached_ssid.write().await = Some("Office_5G".to_string());
+        let mut rx = controller.subscribe();
+
+        let stopped = controller.status().await;
+        assert!(!stopped.running);
+        assert_eq!(stopped.wifi_ssid.as_deref(), Some("Office_5G"));
+
+        if detect_local_lan_ip().is_ok() {
+            let started = controller.start(0, false).await.unwrap();
+            assert!(started.running);
+            assert!(started.port > 0);
+            assert_eq!(started.wifi_ssid.as_deref(), Some("Office_5G"));
+
+            let event_started = rx.recv().await.unwrap();
+            assert!(event_started.running);
+            assert_eq!(event_started.port, started.port);
+
+            let after_stop = controller.stop().await;
+            assert!(!after_stop.running);
+        } else {
+            let after_stop = controller.stop().await;
+            assert!(!after_stop.running);
+            let event_stopped = rx.recv().await.unwrap();
+            assert!(!event_stopped.running);
+        }
     }
 }
